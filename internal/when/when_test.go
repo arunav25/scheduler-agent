@@ -149,3 +149,29 @@ func TestNoSystemClock(t *testing.T) {
 		}
 	}
 }
+
+func TestWallTime(t *testing.T) {
+	ny, _ := time.LoadLocation("America/New_York")
+	tests := []struct {
+		name    string
+		m       time.Month
+		d, min  int
+		want    []string
+		skipped bool
+	}{
+		{"skipped gives the jump", time.March, 8, 150, []string{"2026-03-08T07:00:00Z"}, true},
+		{"repeated gives both", time.November, 1, 90, []string{"2026-11-01T05:30:00Z", "2026-11-01T06:30:00Z"}, false},
+	}
+	for _, tt := range tests {
+		got, skipped := WallTime(ny, 2026, tt.m, tt.d, tt.min)
+		if skipped != tt.skipped || len(got) != len(tt.want) {
+			t.Errorf("%s: got %v skipped=%v", tt.name, got, skipped)
+			continue
+		}
+		for i, w := range tt.want {
+			if !got[i].Equal(utc(t, w)) {
+				t.Errorf("%s: instant %d = %s, want %s", tt.name, i, got[i].Format(time.RFC3339), w)
+			}
+		}
+	}
+}
