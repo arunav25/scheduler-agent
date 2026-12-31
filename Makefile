@@ -5,7 +5,9 @@ export PORT
 
 CHECK := docker run --rm -v "$(CURDIR)":/src:ro -v scheduler-agent-go-cache:/cache scheduler-agent-check
 
-.PHONY: help up down logs ps health test check check-image
+.PHONY: help up down logs ps health test check check-image generate
+
+SQLC_VERSION := v1.30.0
 
 help: ## List the commands
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  make %-8s %s\n", $$1, $$2}'
@@ -31,6 +33,9 @@ test: check-image ## Run the tests with the race detector and a throwaway Postgr
 
 check: check-image ## Check formatting, vet, build and tests
 	$(CHECK) bash -c 'files=$$(gofmt -l .); test -z "$$files" || { echo "needs gofmt: $$files"; exit 1; }; go vet ./... && go build ./... && bash scripts/ci/with-postgres.sh go test -race ./...'
+
+generate: ## Regenerate the store's sqlc code (pinned version)
+	go run github.com/sqlc-dev/sqlc/cmd/sqlc@$(SQLC_VERSION) generate -f internal/store/sqlc.yaml
 
 check-image:
 	@docker build -q -t scheduler-agent-check -f scripts/ci/check.Dockerfile scripts/ci >/dev/null
