@@ -1,0 +1,1 @@
+-- Baseline. The scaffold needs no tables; domain tables arrive in later migrations.
