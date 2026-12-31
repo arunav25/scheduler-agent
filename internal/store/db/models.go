@@ -22,6 +22,27 @@ type Approval struct {
 	SupersededBy   *string
 	CreatedAt      time.Time
 	DecidedAt      *time.Time
+	CallID         string
+	SettledAt      *time.Time
+	Code           string
+	Reason         string
+}
+
+type CalendarKey struct {
+	Key     string
+	Op      string
+	EventID string
+	Result  []byte
+}
+
+type Event struct {
+	ID        string
+	Title     string
+	StartAt   time.Time
+	EndAt     time.Time
+	Zone      string
+	Attendees []string
+	Version   int64
 }
 
 type Run struct {

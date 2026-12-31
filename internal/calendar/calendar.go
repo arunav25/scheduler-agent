@@ -25,8 +25,12 @@ type Event struct {
 	Version   string    // opaque; changes on every move
 }
 
-// Busy is a half-open busy span in UTC.
-type Busy struct{ Start, End time.Time }
+// Busy is a half-open busy span in UTC. EventID names the event that causes
+// it, or is empty if the source cannot tell.
+type Busy struct {
+	Start, End time.Time
+	EventID    string
+}
 
 // FreeBusy is the answer to a free/busy query. Attendees in Unknown have no
 // entry in Busy. They are not free: their calendar could not be read.
@@ -48,4 +52,9 @@ type Calendar interface {
 	Move(ctx context.Context, key, id, version string, start, end time.Time) (Event, error)
 	// Cancel deletes an event. A stale version returns ConflictError.
 	Cancel(ctx context.Context, key, id, version string) error
+	// Applied reports whether a write with key was applied, and its result:
+	// the event as written for Create and Move, Event{ID: id} for Cancel.
+	// A Google adapter can keep the key in the event's extended properties,
+	// on cancelled events too.
+	Applied(ctx context.Context, key string) (Event, bool, error)
 }

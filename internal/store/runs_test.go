@@ -131,7 +131,7 @@ func TestConcurrentApprove(t *testing.T) {
 	s, _ := newStore(t)
 	ctx := context.Background()
 	r := newRun(t, s)
-	d, err := s.CreateDraft(ctx, r.ID, ActionCreate, details("Sync"))
+	d, err := s.CreateDraft(ctx, r.ID, "c1", ActionCreate, details("Sync"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestConcurrentApprove(t *testing.T) {
 		t.Fatalf("%d approvals won, want 1", wins)
 	}
 	got, _ := s.q.GetApproval(ctx, d.ID)
-	if got.Status != "approved" || runStatus(t, s, r.ID) != RunRunning {
+	if got.Status != "approved" || runStatus(t, s, r.ID) != RunWaitingApproval {
 		t.Fatalf("status %s, run %s", got.Status, runStatus(t, s, r.ID))
 	}
 }
@@ -167,7 +167,7 @@ func TestApproveHashMismatchChangesNothing(t *testing.T) {
 	s, _ := newStore(t)
 	ctx := context.Background()
 	r := newRun(t, s)
-	d, _ := s.CreateDraft(ctx, r.ID, ActionCreate, details("Sync"))
+	d, _ := s.CreateDraft(ctx, r.ID, "c1", ActionCreate, details("Sync"))
 	before, _ := s.q.GetApproval(ctx, d.ID)
 
 	wantErr(t, s.Approve(ctx, d.ID, "v1:deadbeef"), ErrHashMismatch)
@@ -178,38 +178,35 @@ func TestApproveHashMismatchChangesNothing(t *testing.T) {
 	wantErr(t, s.Approve(ctx, "00000000-0000-0000-0000-000000000000", d.Hash), ErrNotFound)
 }
 
-func TestSupersedeIsAtomic(t *testing.T) {
-	s, pool := newStore(t)
+func TestNewMessageSupersedesPendingDraft(t *testing.T) {
+	s, _ := newStore(t)
 	ctx := context.Background()
 	r := newRun(t, s)
-	old, _ := s.CreateDraft(ctx, r.ID, ActionCreate, details("A"))
+	d, _ := s.CreateDraft(ctx, r.ID, "c1", ActionCreate, details("A"))
+	result := func(Draft) json.RawMessage { return json.RawMessage(`{"call_id":"c1"}`) }
+	msg := json.RawMessage(`{"text":"hi"}`)
 
-	repl, err := s.Supersede(ctx, old.ID, ActionMove, details("B"))
-	if err != nil {
+	// An approved draft must be settled first: nothing changes.
+	if err := s.Approve(ctx, d.ID, d.Hash); err != nil {
 		t.Fatal(err)
 	}
-	if repl.Status != ApprovalPending || repl.Hash == old.Hash || repl.IdempotencyKey == old.IdempotencyKey {
-		t.Fatalf("bad replacement %+v", repl)
-	}
-	o, _ := s.q.GetApproval(ctx, old.ID)
-	if o.Status != "superseded" || o.SupersededBy == nil || *o.SupersededBy != repl.ID {
-		t.Fatalf("old draft = %+v", o)
-	}
-	if p, err := s.Pending(ctx, r.ID); err != nil || p.ID != repl.ID {
-		t.Fatalf("pending = %+v, %v", p, err)
+	_, _, err := s.CreateRunWithMessage(ctx, r.ThreadID, StepUserMessage, msg, result)
+	wantErr(t, err, ErrUnsettled)
+	if runStatus(t, s, r.ID) != RunWaitingApproval {
+		t.Fatal("run changed")
 	}
 
-	// Forced failure: the replacement reuses an existing idempotency key.
-	s.newKey = func() (string, error) { return repl.IdempotencyKey, nil }
-	_, err = s.Supersede(ctx, repl.ID, ActionCancel, json.RawMessage(`{"event_id":"e1"}`))
-	wantErr(t, err, ErrConflict)
-	if p, err := s.Pending(ctx, r.ID); err != nil || p.ID != repl.ID {
-		t.Fatalf("old draft is no longer pending: %+v, %v", p, err)
+	d2, _ := s.CreateDraft(ctx, newRun(t, s).ID, "c2", ActionCancel, json.RawMessage(`{"event_id":"e1"}`))
+	old, _ := s.Run(ctx, d2.RunID)
+	run, _, err := s.CreateRunWithMessage(ctx, old.ThreadID, StepUserMessage, msg, result)
+	if err != nil || run.ID == old.ID {
+		t.Fatalf("got %+v, %v", run, err)
 	}
-	var n int
-	_ = pool.QueryRow(ctx, `SELECT count(*) FROM approvals`).Scan(&n)
-	if n != 2 {
-		t.Fatalf("%d approvals, want 2", n)
+	got, _ := s.Draft(ctx, d2.ID)
+	steps, _ := s.Steps(ctx, old.ID)
+	if got.Status != ApprovalSuperseded || got.SettledAt == nil || runStatus(t, s, old.ID) != RunCompleted ||
+		steps[len(steps)-1].Kind != StepToolResult {
+		t.Fatalf("draft %+v, steps %d", got, len(steps))
 	}
 }
 
@@ -220,7 +217,7 @@ func TestOneActiveRunAndOnePendingDraft(t *testing.T) {
 	_, err := s.CreateRun(ctx, r.ThreadID)
 	wantErr(t, err, ErrActiveRunExists)
 
-	if _, err := s.CreateDraft(ctx, r.ID, ActionCreate, details("A")); err != nil {
+	if _, err := s.CreateDraft(ctx, r.ID, "c1", ActionCreate, details("A")); err != nil {
 		t.Fatal(err)
 	}
 	// The database refuses a second pending draft even around the Go API.
@@ -231,7 +228,7 @@ func TestOneActiveRunAndOnePendingDraft(t *testing.T) {
 		t.Fatalf("second pending draft error = %v, want 23505", err)
 	}
 	// The same run is still waiting, so a second draft through the API conflicts.
-	_, err = s.CreateDraft(ctx, r.ID, ActionCreate, details("B"))
+	_, err = s.CreateDraft(ctx, r.ID, "c1", ActionCreate, details("B"))
 	wantErr(t, err, ErrConflict)
 
 	// A finished run frees the thread.
@@ -252,7 +249,7 @@ func TestDraftAndRunStatusMoveTogether(t *testing.T) {
 	_, err := s.AppendStep(ctx, r.ID, StepModelReply, json.RawMessage(`{}`), RunWaitingApproval)
 	wantErr(t, err, ErrConflict)
 
-	d, _ := s.CreateDraft(ctx, r.ID, ActionCreate, details("A"))
+	d, _ := s.CreateDraft(ctx, r.ID, "c1", ActionCreate, details("A"))
 	if runStatus(t, s, r.ID) != RunWaitingApproval {
 		t.Fatal("run should wait")
 	}
@@ -260,23 +257,24 @@ func TestDraftAndRunStatusMoveTogether(t *testing.T) {
 	_, err = s.AppendStep(ctx, r.ID, StepUserMessage, json.RawMessage(`{}`), RunRunning)
 	wantErr(t, err, ErrConflict)
 
-	if err := s.Reject(ctx, d.ID); err != nil {
+	res := json.RawMessage(`{"call_id":"c1"}`)
+	if err := s.Settle(ctx, d.ID, ApprovalRejected, "", "no", res); err != nil {
 		t.Fatal(err)
 	}
 	if runStatus(t, s, r.ID) != RunRunning {
 		t.Fatal("reject should resume the run")
 	}
-	wantErr(t, s.Reject(ctx, d.ID), ErrConflict) // run is no longer waiting
+	wantErr(t, s.Settle(ctx, d.ID, ApprovalRejected, "", "", res), ErrConflict) // run is no longer waiting
 
-	d2, _ := s.CreateDraft(ctx, r.ID, ActionCancel, json.RawMessage(`{"event_id":"e1"}`))
-	if err := s.Withdraw(ctx, d2.ID); err != nil {
+	d2, _ := s.CreateDraft(ctx, r.ID, "c1", ActionCancel, json.RawMessage(`{"event_id":"e1"}`))
+	if err := s.Settle(ctx, d2.ID, ApprovalSuperseded, "", "", res); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Pending(ctx, r.ID); !errors.Is(err, ErrNotFound) || runStatus(t, s, r.ID) != RunRunning {
 		t.Fatalf("withdraw: pending err %v", err)
 	}
 	// Step and waiting status together.
-	d3, _ := s.CreateDraft(ctx, r.ID, ActionCancel, json.RawMessage(`{"event_id":"e2"}`))
+	d3, _ := s.CreateDraft(ctx, r.ID, "c1", ActionCancel, json.RawMessage(`{"event_id":"e2"}`))
 	_ = d3
 	if _, err := s.AppendStep(ctx, r.ID, StepModelReply, json.RawMessage(`{}`), RunWaitingApproval); err != nil {
 		t.Fatal(err)
@@ -287,7 +285,7 @@ func TestEndingRunClosesDraft(t *testing.T) {
 	s, _ := newStore(t)
 	ctx := context.Background()
 	r := newRun(t, s)
-	d, _ := s.CreateDraft(ctx, r.ID, ActionCreate, details("A"))
+	d, _ := s.CreateDraft(ctx, r.ID, "c1", ActionCreate, details("A"))
 	if err := s.CompleteRun(ctx, r.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -296,20 +294,20 @@ func TestEndingRunClosesDraft(t *testing.T) {
 	}
 
 	r2 := newRun(t, s)
-	d2, _ := s.CreateDraft(ctx, r2.ID, ActionCreate, details("B"))
+	d2, _ := s.CreateDraft(ctx, r2.ID, "c1", ActionCreate, details("B"))
 	if err := s.Approve(ctx, d2.ID, d2.Hash); err != nil {
 		t.Fatal(err)
 	}
 	wantErr(t, s.FailRun(ctx, r2.ID, "x"), ErrConflict)
-	wantErr(t, s.MarkCommitted(ctx, "00000000-0000-0000-0000-000000000000"), ErrNotFound)
+	wantErr(t, s.Settle(ctx, "00000000-0000-0000-0000-000000000000", ApprovalCommitted, "", "", json.RawMessage(`{}`)), ErrNotFound)
 
 	if list, err := s.ApprovedUncommitted(ctx); err != nil || len(list) != 1 || list[0].ID != d2.ID {
 		t.Fatalf("ApprovedUncommitted = %+v, %v", list, err)
 	}
-	if err := s.MarkCommitted(ctx, d2.ID); err != nil {
+	if err := s.Settle(ctx, d2.ID, ApprovalCommitted, "", "", json.RawMessage(`{"call_id":"c1"}`)); err != nil {
 		t.Fatal(err)
 	}
-	wantErr(t, s.MarkFailed(ctx, d2.ID), ErrConflict)
+	wantErr(t, s.Settle(ctx, d2.ID, ApprovalFailed, "x", "", json.RawMessage(`{}`)), ErrConflict)
 	wantErr(t, s.Approve(ctx, d2.ID, d2.Hash), ErrConflict)
 	if err := s.FailRun(ctx, r2.ID, "later"); err != nil {
 		t.Fatal(err)
@@ -340,9 +338,9 @@ func TestDeleteThread(t *testing.T) {
 	s, pool := newStore(t)
 	ctx := context.Background()
 	r := newRun(t, s)
-	d, _ := s.CreateDraft(ctx, r.ID, ActionCreate, details("A"))
+	d, _ := s.CreateDraft(ctx, r.ID, "c1", ActionCreate, details("A"))
 	wantErr(t, s.DeleteThread(ctx, r.ThreadID), ErrConflict)
-	_ = s.Withdraw(ctx, d.ID)
+	_ = s.Settle(ctx, d.ID, ApprovalRejected, "", "", json.RawMessage(`{}`))
 	if err := s.CompleteRun(ctx, r.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -418,12 +416,12 @@ func TestCreateRunWithMessageIsAtomic(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg := json.RawMessage(`{"text":"hi"}`)
-	run, st, err := s.CreateRunWithMessage(ctx, th, StepUserMessage, msg)
+	run, st, err := s.CreateRunWithMessage(ctx, th, StepUserMessage, msg, nil)
 	if err != nil || st.Seq != 1 || st.RunID != run.ID {
 		t.Fatalf("got %+v %+v, %v", run, st, err)
 	}
 	// A second run on the thread fails and leaves no step behind.
-	if _, _, err := s.CreateRunWithMessage(ctx, th, StepUserMessage, msg); !errors.Is(err, ErrActiveRunExists) {
+	if _, _, err := s.CreateRunWithMessage(ctx, th, StepUserMessage, msg, nil); !errors.Is(err, ErrActiveRunExists) {
 		t.Fatalf("got %v, want ErrActiveRunExists", err)
 	}
 	if steps, _ := s.ThreadSteps(ctx, th); len(steps) != 1 {

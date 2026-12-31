@@ -23,6 +23,7 @@ var (
 	ErrHashMismatch    = errors.New("store: draft hash does not match")
 	ErrActiveRunExists = errors.New("store: thread already has an active run")
 	ErrInvalid         = errors.New("store: invalid input")
+	ErrUnsettled       = errors.New("store: draft approved, not settled")
 )
 
 // RunStatus is the state of a run.
@@ -35,7 +36,8 @@ const (
 	RunFailed          RunStatus = "failed"
 )
 
-func (s RunStatus) active() bool { return s == RunRunning || s == RunWaitingApproval }
+// Active reports whether the run is running or waiting for approval.
+func (s RunStatus) Active() bool { return s == RunRunning || s == RunWaitingApproval }
 
 // StepKind says what a run step records. User and assistant messages are steps.
 type StepKind string
@@ -188,7 +190,12 @@ func (s *Store) CreateRun(ctx context.Context, threadID string) (Run, error) {
 // CreateRunWithMessage starts a run and saves its first step in one
 // transaction, so a crash never leaves an active run with no steps. It
 // returns ErrActiveRunExists when the thread already has an active run.
-func (s *Store) CreateRunWithMessage(ctx context.Context, threadID string, kind StepKind, payload json.RawMessage) (Run, Step, error) {
+//
+// A thread whose run waits on a pending draft is not busy: the draft is
+// superseded, its tool result is saved, and the old run is completed, all in
+// the same transaction. superseded builds that tool result from the draft. If
+// the draft is approved and not settled, it returns ErrUnsettled.
+func (s *Store) CreateRunWithMessage(ctx context.Context, threadID string, kind StepKind, payload json.RawMessage, superseded func(Draft) json.RawMessage) (Run, Step, error) {
 	if !kind.valid() || !json.Valid(payload) {
 		return Run{}, Step{}, fmt.Errorf("store: create run: %w", ErrInvalid)
 	}
@@ -196,6 +203,13 @@ func (s *Store) CreateRunWithMessage(ctx context.Context, threadID string, kind 
 	var step Step
 	err := s.inTx(ctx, func(q *db.Queries) error {
 		now := s.clk.Now()
+		if old, err := q.GetActiveRun(ctx, threadID); err == nil && RunStatus(old.Status) == RunWaitingApproval {
+			if err := s.supersedeOpen(ctx, q, now, old, superseded); err != nil {
+				return err
+			}
+		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return mapErr("create run", err)
+		}
 		r, err := q.InsertRun(ctx, db.InsertRunParams{ThreadID: threadID, CreatedAt: now})
 		if err != nil {
 			return mapErr("create run", err)
@@ -208,6 +222,37 @@ func (s *Store) CreateRunWithMessage(ctx context.Context, threadID string, kind 
 		return nil
 	})
 	return run, step, err
+}
+
+// supersedeOpen settles the pending draft of a waiting run and completes it.
+func (s *Store) supersedeOpen(ctx context.Context, q *db.Queries, now time.Time, old db.Run, superseded func(Draft) json.RawMessage) error {
+	d, err := q.GetOpenApproval(ctx, old.ID)
+	if err != nil {
+		return mapErr("create run", err)
+	}
+	if ApprovalStatus(d.Status) == ApprovalApproved {
+		return fmt.Errorf("store: run %s: %w", old.ID, ErrUnsettled)
+	}
+	if superseded == nil {
+		return fmt.Errorf("store: create run: %w", ErrInvalid)
+	}
+	if err := settle(ctx, q, now, d, ApprovalPending, ApprovalSuperseded, "", "", superseded(toDraft(d))); err != nil {
+		// An approval that landed after the read above is not a conflict.
+		if cur, gerr := q.GetApproval(ctx, d.ID); errors.Is(err, ErrConflict) && gerr == nil && ApprovalStatus(cur.Status) == ApprovalApproved {
+			return fmt.Errorf("store: run %s: %w", old.ID, ErrUnsettled)
+		}
+		return err
+	}
+	return mapErr("create run", q.SetRunStatus(ctx, db.SetRunStatusParams{ID: old.ID, Status: string(RunCompleted), UpdatedAt: now}))
+}
+
+// Run returns one run, or ErrNotFound.
+func (s *Store) Run(ctx context.Context, id string) (Run, error) {
+	r, err := s.q.GetRun(ctx, id)
+	if err != nil {
+		return Run{}, mapErr("run", err)
+	}
+	return toRun(r), nil
 }
 
 // ActiveRun returns the thread's running or waiting run, or ErrNotFound.
@@ -225,7 +270,7 @@ func lockActive(ctx context.Context, q *db.Queries, runID string) (db.Run, error
 	if err != nil {
 		return db.Run{}, mapErr("lock run", err)
 	}
-	if !RunStatus(r.Status).active() {
+	if !RunStatus(r.Status).Active() {
 		return db.Run{}, fmt.Errorf("store: run %s is %s: %w", runID, r.Status, ErrConflict)
 	}
 	return r, nil
@@ -233,10 +278,10 @@ func lockActive(ctx context.Context, q *db.Queries, runID string) (db.Run, error
 
 // AppendStep saves the next step of an active run and sets the run's status to
 // next in the same transaction. next must be running or waiting_approval and
-// must agree with the drafts: waiting_approval needs a pending draft, running
-// needs none. Use CompleteRun or FailRun to end a run.
+// must agree with the drafts: waiting_approval needs an open draft (pending or
+// approved), running needs none. Use CompleteRun or FailRun to end a run.
 func (s *Store) AppendStep(ctx context.Context, runID string, kind StepKind, payload json.RawMessage, next RunStatus) (Step, error) {
-	if !kind.valid() || !next.active() || !json.Valid(payload) {
+	if !kind.valid() || !next.Active() || !json.Valid(payload) {
 		return Step{}, fmt.Errorf("store: append step: %w", ErrInvalid)
 	}
 	var out Step
@@ -245,12 +290,12 @@ func (s *Store) AppendStep(ctx context.Context, runID string, kind StepKind, pay
 		if err != nil {
 			return err
 		}
-		_, perr := q.GetPendingApproval(ctx, runID)
+		_, perr := q.GetOpenApproval(ctx, runID)
 		if perr != nil && !errors.Is(perr, pgx.ErrNoRows) {
 			return mapErr("append step", perr)
 		}
-		hasPending := perr == nil
-		if hasPending != (next == RunWaitingApproval) {
+		hasOpen := perr == nil
+		if hasOpen != (next == RunWaitingApproval) {
 			return fmt.Errorf("store: run %s: status %s does not match its drafts: %w", runID, next, ErrConflict)
 		}
 		seq, err := q.NextStepSeq(ctx, runID)

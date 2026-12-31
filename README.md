@@ -33,6 +33,18 @@ To run without Docker, start Postgres and run:
 DATABASE_URL='postgres://user:pass@localhost:5432/dbname' go run ./cmd/server
 ```
 
+## Calendar changes
+
+The model can only propose a create, move or cancel. A proposal saves a draft and
+pauses the run. `Agent.Approve(draft, hash)` writes that exact draft, once.
+`Agent.Reject(draft, reason)` sends the reason back to the model. There is no HTTP
+endpoint for these yet.
+
+The calendar is local, stored in Postgres, and survives a restart. It knows only the
+user: every other attendee is unverified, and no guest is notified. Run one server
+process per database. At startup the server finishes any approved change whose write
+was interrupted.
+
 ## Settings
 
 | Variable | Default | Meaning |
@@ -40,7 +52,7 @@ DATABASE_URL='postgres://user:pass@localhost:5432/dbname' go run ./cmd/server
 | `HOST` | `127.0.0.1` | Listen address |
 | `PORT` | `8080` | Listen port, 1-65535 |
 | `DATABASE_URL` | none, required | Postgres connection URL |
-| `SCHEDULER_FAKES` | unset | `1` selects the in-memory calendar and scripted model |
+| `SCHEDULER_FAKES` | unset | `1` selects the scripted model. The calendar is always local, in Postgres |
 | `SCHEDULER_TIMEZONE` | `UTC` | IANA zone of the user. The agent prompt uses it. Unset logs one warning |
 | `SCHEDULER_WORK_HOURS` | `09:00-17:00` | Default hours for `find_slots`. The model may widen them |
 | `SCHEDULER_WORK_DAYS` | `mon-fri` | Default days for `find_slots`. The model may widen them |

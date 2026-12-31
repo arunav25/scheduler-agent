@@ -17,7 +17,10 @@ import (
 
 	_ "time/tzdata" // zones work in the minimal image
 
+	"github.com/arunav25/scheduler-agent/internal/agent"
+	"github.com/arunav25/scheduler-agent/internal/calendar"
 	"github.com/arunav25/scheduler-agent/internal/clock"
+	"github.com/arunav25/scheduler-agent/internal/llm"
 	"github.com/arunav25/scheduler-agent/internal/store"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -75,6 +78,10 @@ func run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	}
 	defer pool.Close()
 
+	if err := recoverChanges(ctx, cfg, pool, clock.Real{}, log); err != nil {
+		return err
+	}
+
 	ln, err := net.Listen("tcp", net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port)))
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
@@ -83,6 +90,24 @@ func run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	log.Info("server starting", "host", cfg.Host, "port", cfg.Port, "fakes", cfg.Fakes,
 		"db_host", pc.Host, "db_name", pc.Database)
 	return serve(ctx, ln, newHandler(log, clock.Real{}), shutdownGrace)
+}
+
+// recoverChanges finishes approved changes whose write was interrupted. The
+// calendar is local Postgres, with or without fakes; fakes select the scripted
+// model. There is no real model yet, and recovery never calls one.
+func recoverChanges(ctx context.Context, cfg Config, pool *pgxpool.Pool, clk clock.Clock, log *slog.Logger) error {
+	var model llm.Model
+	if cfg.Fakes {
+		model = llm.NewScripted()
+	}
+	a := agent.New(agent.Agent{Model: model, Calendar: calendar.NewLocal(pool), Clock: clk,
+		Store: store.New(pool, clk), Log: log, Zone: cfg.Zone, WorkHours: cfg.WorkHours, WorkDays: cfg.WorkDays})
+	rctx, cancel := context.WithTimeout(ctx, startupTimeout)
+	defer cancel()
+	if err := a.Recover(rctx); err != nil {
+		return fmt.Errorf("recover approved changes: %w", err)
+	}
+	return nil
 }
 
 func openAndMigrate(ctx context.Context, url string) (*pgxpool.Pool, error) {
