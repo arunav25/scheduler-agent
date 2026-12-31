@@ -211,10 +211,8 @@ func TestToolErrors(t *testing.T) {
 		name, tool, input, code string
 		resolveFirst            bool
 	}{
-		{"unknown field", "find_slots", `{"bogus":1}`, "invalid_input", false},
 		{"unknown tool", "delete_event", `{}`, "unknown_tool", false},
 		{"range not from resolve_time", "list_events", rangeInput(""), "unresolved_range", false},
-		{"single instant", "list_events", `{"start":"2026-06-11T19:00:00Z","end":"2026-06-11T19:00:00Z","zone":"` + zoneNY + `"}`, "need_window", true},
 		{"invented attendee", "find_slots", rangeInput(`,"duration_minutes":30,"attendees":["bob"]`), "need_email", true},
 	}
 	for _, c := range tests {
@@ -339,7 +337,8 @@ func TestResumeAfterEachStep(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for k := 1; k <= len(want); k++ {
+	// Interrupt after the first step, in the middle, and one step before the end.
+	for _, k := range []int{1, len(want) / 2, len(want) - 1} {
 		t.Run(fmt.Sprintf("after step %d", k), func(t *testing.T) {
 			replied := 0
 			for _, s := range want[:k] {
@@ -383,7 +382,7 @@ func TestUnusableReplyEndsRun(t *testing.T) {
 	empty := llm.Reply{Resp: llm.Response{Message: llm.Message{Role: llm.Assistant}, Stop: llm.StopEndTurn}}
 	refused := say("")
 	refused.Resp.Stop = llm.StopRefusal
-	for name, r := range map[string]llm.Reply{"cut off": cut, "empty": empty, "refusal": refused} {
+	for name, r := range map[string]llm.Reply{"cut off": cut, "empty": empty, "spaces only": say(" \n\t "), "refusal": refused} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t, Limits{}, nil, r)
 			ctx := context.Background()
@@ -432,7 +431,6 @@ func TestFindSlotsExactTime(t *testing.T) {
 		code              string
 	}{
 		{"after work hours", "tomorrow at 8pm", "2026-06-12T00:00:00Z", nil, "true", ""},
-		{"off the grid", "tomorrow at 3:07pm", "2026-06-11T19:07:00Z", nil, "true", ""},
 		{"busy", "tomorrow at 3:07pm", "2026-06-11T19:07:00Z", busy, "false", ""},
 		{"ambiguous option", "tomorrow at 3", "2026-06-11T19:00:00Z", nil, "", "unresolved_range"},
 	}

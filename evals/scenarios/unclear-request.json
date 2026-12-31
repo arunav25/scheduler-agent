@@ -1,0 +1,8 @@
+{
+  "name": "unclear-request",
+  "now": "2027-03-12T15:00:00Z", "zone": "America/New_York",
+  "turns": [{"say": "Set something up with Sam"}],
+  "script": [{"text": "What would you like to set up, and when?"}],
+  "outcome": {"events": [], "approved": 0, "writes": 0},
+  "strict": {"tools": []}
+}

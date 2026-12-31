@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -328,7 +329,7 @@ func (l *loop) run1(ctx context.Context) (Outcome, error) {
 				return l.stop(ctx, StatusError, "I stopped because the model declined to answer this request. Please rephrase or try something else.")
 			case stop == llm.StopUnknown:
 				return l.stop(ctx, StatusError, "I stopped because the model ended its reply in a way I do not handle. Please try again.")
-			case r.Text == "" && (len(r.ToolCalls) == 0 || stop == llm.StopEndTurn):
+			case strings.TrimSpace(r.Text) == "" && (len(r.ToolCalls) == 0 || stop == llm.StopEndTurn):
 				return l.stop(ctx, StatusError, "I stopped because the model gave an empty reply. Please try again.")
 			case len(r.ToolCalls) == 0 || stop == llm.StopEndTurn: // the answer is saved; no tool runs
 				if err := a.Store.CompleteRun(ctx, l.run.ID); err != nil && !errors.Is(err, store.ErrConflict) {

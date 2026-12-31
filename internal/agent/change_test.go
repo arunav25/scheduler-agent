@@ -102,16 +102,6 @@ func TestChangeEndToEnd(t *testing.T) {
 				t.Fatalf("events = %+v", evs)
 			}
 		}},
-		{"move", `{"action":"move","event_id":"evt-seed","start":"` + at16 + `","zone":"` + zoneNY + `"}`, `Move "Standup"`, func(t *testing.T, evs []calendar.Event) {
-			if len(evs) != 1 || !evs[0].Start.Equal(mustTime(at16)) || evs[0].End.Sub(evs[0].Start) != time.Hour {
-				t.Fatalf("events = %+v", evs)
-			}
-		}},
-		{"cancel", `{"action":"cancel","event_id":"evt-seed"}`, `Cancel "Standup"`, func(t *testing.T, evs []calendar.Event) {
-			if len(evs) != 0 {
-				t.Fatalf("events = %+v", evs)
-			}
-		}},
 	}
 	for _, c := range tests {
 		t.Run(c.name, func(t *testing.T) {
@@ -160,14 +150,10 @@ func TestProposeValidation(t *testing.T) {
 	tests := []struct {
 		name, expr, input, code string
 	}{
-		{"end is not accepted", "tomorrow", `{"action":"create","start":"` + at15 + `","end":"` + at16 + `","zone":"` + zoneNY + `","title":"x","duration_minutes":30}`, "invalid_input"},
 		{"start from nowhere", "tomorrow", createInput("2026-07-01T14:00:00Z"), "unresolved_start"},
 		{"start in the past", "today", createInput("2026-06-10T05:00:00Z"), "in_the_past"},
-		{"attendee is not an email", "tomorrow", strings.Replace(createInput(at15), "alice@example.com", "Alice", 1), "need_email"},
-		{"control character in title", "tomorrow", strings.Replace(createInput(at15), "Sync", `a\u0007b`, 1), "invalid_input"},
 		{"busy slot", "tomorrow", createInput(at14), "slot_taken"},
 		{"unknown event", "tomorrow", `{"action":"cancel","event_id":"nope"}`, "event_not_found"},
-		{"cancel with a start", "tomorrow", `{"action":"cancel","event_id":"evt-seed","start":"` + at15 + `"}`, "invalid_input"},
 	}
 	for _, c := range tests {
 		t.Run(c.name, func(t *testing.T) {

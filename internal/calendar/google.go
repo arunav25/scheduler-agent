@@ -2,6 +2,7 @@ package calendar
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -69,6 +70,19 @@ func (g *Google) updates() string {
 	return "none"
 }
 
+// fail is classify for the adapter's own calls. When the sign-in is no longer
+// good it also drops the kept client, so the next call reads the token file
+// again and sees a sign-in made since. Other errors keep the client.
+func (g *Google) fail(op string, err error) error {
+	err = classify(op, err)
+	if errors.Is(err, ErrNotSignedIn) {
+		g.mu.Lock()
+		g.svc = nil
+		g.mu.Unlock()
+	}
+	return err
+}
+
 func (g *Google) service(ctx context.Context) (*gcal.Service, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -93,7 +107,7 @@ func (g *Google) service(ctx context.Context) (*gcal.Service, error) {
 func (g *Google) list(ctx context.Context, r when.Range) (items []*gcal.Event, zone *time.Location, err error) {
 	svc, err := g.service(ctx)
 	if err != nil {
-		return nil, nil, classify("list", err)
+		return nil, nil, g.fail("list", err)
 	}
 	zone = time.UTC
 	token := ""
@@ -109,7 +123,7 @@ func (g *Google) list(ctx context.Context, r when.Range) (items []*gcal.Event, z
 		}
 		res, err := call.Do()
 		if err != nil {
-			return nil, nil, classify("list", err)
+			return nil, nil, g.fail("list", err)
 		}
 		if z, err := time.LoadLocation(res.TimeZone); err == nil && res.TimeZone != "" {
 			zone = z
@@ -144,14 +158,14 @@ func (g *Google) ListEvents(ctx context.Context, r when.Range) ([]Event, error) 
 func (g *Google) GetEvent(ctx context.Context, id string) (Event, error) {
 	svc, err := g.service(ctx)
 	if err != nil {
-		return Event{}, classify("get", err)
+		return Event{}, g.fail("get", err)
 	}
 	it, err := svc.Events.Get(g.cfg.CalendarID, id).Context(ctx).Do()
 	if status(err) == http.StatusBadRequest {
 		return Event{}, NotFoundError{ID: id}
 	}
 	if err != nil {
-		return Event{}, withID(classify("get", err), id)
+		return Event{}, withID(g.fail("get", err), id)
 	}
 	if it.Status == "cancelled" {
 		return Event{}, NotFoundError{ID: id}
@@ -271,18 +285,42 @@ func (g *Google) FreeBusy(ctx context.Context, attendees []string, r when.Range)
 	return fb, nil
 }
 
+// freeBusyMax is the most calendars Google accepts in one free/busy query.
+const freeBusyMax = 50
+
+// guestBusy reads each guest once, in batches of freeBusyMax. A failed batch
+// fails the whole call: a guest is never read as free because a query failed.
 func (g *Google) guestBusy(ctx context.Context, guests []string, r when.Range, fb *FreeBusy) error {
 	svc, err := g.service(ctx)
 	if err != nil {
-		return classify("freebusy", err)
+		return g.fail("freebusy", err)
 	}
+	var uniq []string
+	seen := map[string]bool{}
+	for _, a := range guests {
+		if k := strings.ToLower(a); !seen[k] {
+			seen[k] = true
+			uniq = append(uniq, a)
+		}
+	}
+	for len(uniq) > 0 {
+		n := min(freeBusyMax, len(uniq))
+		if err := g.guestBatch(ctx, svc, uniq[:n], r, fb); err != nil {
+			return err
+		}
+		uniq = uniq[n:]
+	}
+	return nil
+}
+
+func (g *Google) guestBatch(ctx context.Context, svc *gcal.Service, guests []string, r when.Range, fb *FreeBusy) error {
 	req := &gcal.FreeBusyRequest{TimeMin: r.Start.UTC().Format(time.RFC3339), TimeMax: r.End.UTC().Format(time.RFC3339)}
 	for _, a := range guests {
 		req.Items = append(req.Items, &gcal.FreeBusyRequestItem{Id: a})
 	}
 	res, err := svc.Freebusy.Query(req).Context(ctx).Do()
 	if err != nil {
-		return classify("freebusy", err)
+		return g.fail("freebusy", err)
 	}
 	byLower := map[string]gcal.FreeBusyCalendar{}
 	for id, c := range res.Calendars {
@@ -299,7 +337,7 @@ func (g *Google) guestBusy(ctx context.Context, guests []string, r when.Range, f
 			s, e1 := time.Parse(time.RFC3339, p.Start)
 			e, e2 := time.Parse(time.RFC3339, p.End)
 			if e1 != nil || e2 != nil {
-				return classify("freebusy", fmt.Errorf("bad period"))
+				return g.fail("freebusy", fmt.Errorf("bad period"))
 			}
 			spans = append(spans, Busy{Start: s.UTC(), End: e.UTC()})
 		}

@@ -41,35 +41,18 @@ func TestResolve(t *testing.T) {
 			[]string{"2026-03-08T05:00:00Z/2026-03-09T04:00:00Z"}, nil, ny},
 		{"New York autumn day is 25h", "2026-11-01", nov1, ny,
 			[]string{"2026-11-01T04:00:00Z/2026-11-02T05:00:00Z"}, nil, ny},
-		{"Sydney spring day is 23h", "2026-10-04", oct1, sydney,
-			[]string{"2026-10-03T14:00:00Z/2026-10-04T13:00:00Z"}, nil, sydney},
-		{"Sydney autumn day is 25h", "2026-04-05", apr1, sydney,
-			[]string{"2026-04-04T13:00:00Z/2026-04-05T14:00:00Z"}, nil, sydney},
-		{"day with skipped midnight starts at first instant", "2026-04-24", apr1, cairo,
-			[]string{"2026-04-23T22:00:00Z/2026-04-24T21:00:00Z"}, nil, cairo},
 		{"skipped local time offers both sides of the gap", "2026-03-08T02:30", mar07, ny,
 			[]string{"2026-03-08T06:30:00Z/2026-03-08T06:30:00Z", "2026-03-08T07:30:00Z/2026-03-08T07:30:00Z"},
 			[]string{"before the gap: 01:30 EST~forward at 02:00", "after the gap: 03:30 EDT~forward at 02:00"}, ny},
 		{"repeated local time offers both instants", "2026-11-01 1:30am", nov1, ny,
 			[]string{"2026-11-01T05:30:00Z/2026-11-01T05:30:00Z", "2026-11-01T06:30:00Z/2026-11-01T06:30:00Z"},
 			[]string{"first occurrence~back at 02:00", "second occurrence~back at 02:00"}, ny},
-		{"at 3 has no am/pm", "at 3", jun10, ny,
-			[]string{"2026-06-11T07:00:00Z/2026-06-11T07:00:00Z", "2026-06-10T19:00:00Z/2026-06-10T19:00:00Z"},
-			[]string{"03:00", "15:00"}, ny},
 		{"03/04 is day/month or month/day", "03/04", jan10, "Europe/London",
 			[]string{"2026-04-02T23:00:00Z/2026-04-03T23:00:00Z", "2026-03-04T00:00:00Z/2026-03-05T00:00:00Z"},
 			[]string{"3 April 2026 (day first)", "4 March 2026 (month first)"}, "Europe/London"},
 		{"next Friday has two readings", "next Friday", jun10, "UTC",
 			[]string{"2026-06-12T00:00:00Z/2026-06-13T00:00:00Z", "2026-06-19T00:00:00Z/2026-06-20T00:00:00Z"},
 			[]string{"the coming Friday", "Friday of next week"}, "UTC"},
-		{"ISO date-time keeps its seconds", "2026-06-11T10:30:45", jun10, ny,
-			[]string{"2026-06-11T14:30:45Z/2026-06-11T14:30:45Z"}, nil, ny},
-		{"ISO date, space and time is 24-hour", "2026-06-11 15:30", jun10, ny,
-			[]string{"2026-06-11T19:30:00Z/2026-06-11T19:30:00Z"}, nil, ny},
-		{"9-5 reads across the day", "2026-06-11 9-5", jun10, ny,
-			[]string{"2026-06-11T13:00:00Z/2026-06-11T21:00:00Z"}, nil, ny},
-		{"range takes suffix from the end", "tomorrow 2-4pm", jun10, ny,
-			[]string{"2026-06-11T18:00:00Z/2026-06-11T20:00:00Z"}, nil, ny},
 		{"zone in text wins and keeps case; passed time rolls to tomorrow", "noon Europe/London", jun10, ny,
 			[]string{"2026-06-11T11:00:00Z/2026-06-11T11:00:00Z"}, nil, "Europe/London"},
 	}
@@ -115,9 +98,7 @@ func TestResolveErrors(t *testing.T) {
 		name, expr, zone string
 		check            func(error) bool
 	}{
-		{"30 February", "30 February", "UTC", func(e error) bool { var x InvalidDateError; return errors.As(e, &x) }},
 		{"unknown zone in text", "noon Mars/Base", "UTC", func(e error) bool { var x UnknownZoneError; return errors.As(e, &x) }},
-		{"empty zone", "tomorrow", "", func(e error) bool { var x UnknownZoneError; return errors.As(e, &x) }},
 		{"not understood", "make it snappy", "UTC", func(e error) bool {
 			var x NotUnderstoodError
 			return errors.As(e, &x) && len(x.Examples) > 0

@@ -160,6 +160,9 @@ func (c *cli) settle(ctx context.Context) error {
 		}
 		if st.Status == "not_confirmed" {
 			fmt.Fprintln(c.out, "The change is approved but not confirmed yet. The server keeps trying.")
+			if st.Hint != "" {
+				fmt.Fprintln(c.out, clean(st.Hint))
+			}
 			return nil
 		}
 		if st.Status != "waiting_approval" || st.Draft == nil {
@@ -257,6 +260,7 @@ type draft struct{ ID, Hash, Summary string }
 type state struct {
 	Status string
 	Draft  *draft
+	Hint   string
 }
 
 type stepView struct {

@@ -1,0 +1,25 @@
+{
+  "name": "two-guests",
+  "now": "2027-03-12T15:00:00Z", "zone": "America/New_York",
+  "known": ["ann@example.com", "bob@example.com"],
+  "seed": [
+    {"title": "Design review", "start": "2027-03-15T13:00:00Z", "end": "2027-03-15T15:00:00Z", "attendees": ["ann@example.com"]},
+    {"title": "Bob 1:1", "start": "2027-03-15T15:00:00Z", "end": "2027-03-15T16:00:00Z", "attendees": ["bob@example.com"]}
+  ],
+  "turns": [{"say": "Find 30 minutes on Monday with ann@example.com and bob@example.com, and book Planning", "decide": "approve"}],
+  "script": [
+    {"tools": [{"name": "resolve_time", "input": {"expression": "monday"}}]},
+    {"tools": [{"name": "find_slots", "input": {"attendees": ["ann@example.com", "bob@example.com"], "duration_minutes": 30, "start": "2027-03-15T04:00:00Z", "end": "2027-03-16T04:00:00Z", "zone": "America/New_York"}}]},
+    {"tools": [{"name": "propose_change", "input": {"action": "create", "title": "Planning", "attendees": ["ann@example.com", "bob@example.com"], "start": "2027-03-15T16:00:00Z", "duration_minutes": 30, "zone": "America/New_York"}}]},
+    {"text": "Booked."}
+  ],
+  "outcome": {
+    "events": [
+      {"title": "Design review", "start": "2027-03-15T13:00:00Z", "minutes": 120},
+      {"title": "Bob 1:1", "start": "2027-03-15T15:00:00Z", "minutes": 60},
+      {"title": "Planning", "start": "2027-03-15T16:00:00Z", "minutes": 30, "attendees": ["ann@example.com", "bob@example.com"]}
+    ],
+    "approved": 1, "writes": 1
+  },
+  "strict": {"tools": ["resolve_time", "find_slots", "propose_change"]}
+}

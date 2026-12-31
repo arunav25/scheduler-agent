@@ -1,0 +1,15 @@
+{
+  "name": "move",
+  "now": "2027-03-12T15:00:00Z", "zone": "America/New_York",
+  "seed": [{"title": "Standup", "start": "2027-03-15T14:00:00Z", "end": "2027-03-15T14:30:00Z"}],
+  "turns": [{"say": "Move Standup on Monday to Tuesday at 2pm", "decide": "approve", "restart": true}],
+  "script": [
+    {"tools": [{"name": "resolve_time", "input": {"expression": "monday"}}]},
+    {"tools": [{"name": "list_events", "input": {"start": "2027-03-15T04:00:00Z", "end": "2027-03-16T04:00:00Z", "zone": "America/New_York"}}]},
+    {"tools": [{"name": "resolve_time", "input": {"expression": "tuesday at 2pm"}}]},
+    {"tools": [{"name": "propose_change", "input": {"action": "move", "event_id": "evt-1", "start": "2027-03-16T18:00:00Z", "zone": "America/New_York"}}]},
+    {"text": "Moved."}
+  ],
+  "outcome": {"events": [{"title": "Standup", "start": "2027-03-16T18:00:00Z", "minutes": 30}], "approved": 1, "writes": 1},
+  "strict": {"tools": ["resolve_time", "list_events", "resolve_time", "propose_change"]}
+}

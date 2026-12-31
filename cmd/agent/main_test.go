@@ -72,7 +72,7 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, "id: 9\nevent: step\ndata: {\"id\":9,\"kind\":\"assistant\",\"text\":\"Done: created\"}\n\n")
 			fmt.Fprint(w, "event: state\ndata: {\"status\":\"idle\"}\n\n")
 		case 3:
-			fmt.Fprint(w, "event: state\ndata: {\"status\":\"not_confirmed\"}\n\n")
+			fmt.Fprint(w, "event: state\ndata: {\"status\":\"not_confirmed\",\"hint\":\"Run make google-login.\\u001b[31m\"}\n\n")
 		default:
 			fmt.Fprint(w, "event: state\ndata: {\"status\":\"idle\"}\n\n")
 		}
@@ -185,7 +185,7 @@ func TestNotConfirmedIsReported(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	out, err := runStub(ctx, s, nil, strings.NewReader("book Lunch\nyes\nquit\n"))
-	if err != nil || strings.Count(out, "approved but not confirmed") != 1 || strings.Count(out, "> ") < 2 {
+	if err != nil || strings.Count(out, "approved but not confirmed") != 1 || !strings.Contains(out, "Run make google-login.[31m") || strings.Count(out, "> ") < 2 {
 		t.Fatalf("err = %v\n%s", err, out)
 	}
 }

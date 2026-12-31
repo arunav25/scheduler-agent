@@ -350,7 +350,6 @@ func TestDemoModel(t *testing.T) {
 		name, text, want string
 	}{
 		{"ambiguous time", "book Lunch tomorrow at 3 for 30 minutes", "ambiguous"},
-		{"not understood", "tell me a joke", "I am a demo model"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

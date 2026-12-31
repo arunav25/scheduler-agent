@@ -37,6 +37,18 @@ var (
 
 type toolRes struct{ name, content string }
 
+// toolError reads the message of a tool result that is an error. The agent
+// writes these messages itself, so they are safe to repeat to the user.
+func toolError(content string) (msg string, ok bool) {
+	var v struct {
+		Error *struct{ Message string } `json:"error"`
+	}
+	if json.Unmarshal([]byte(content), &v) != nil || v.Error == nil {
+		return "", false
+	}
+	return v.Error.Message, true
+}
+
 // Complete answers one request.
 func (Demo) Complete(ctx context.Context, r Request) (Response, error) {
 	if err := ctx.Err(); err != nil {
@@ -129,9 +141,11 @@ func resolved(content string) (s span, problem string) {
 		Options []struct {
 			Label string `json:"label"`
 		} `json:"options"`
-		Error *struct{ Message string } `json:"error"`
 	}
-	if json.Unmarshal([]byte(content), &v) != nil || v.Error != nil {
+	if msg, ok := toolError(content); ok {
+		return s, msg
+	}
+	if json.Unmarshal([]byte(content), &v) != nil {
 		return s, "I could not understand that time. Try something like \"tomorrow at 1pm\"."
 	}
 	if v.Kind == "ambiguous" {
@@ -165,9 +179,11 @@ func (d demoRun) book(title, when, length string) Response {
 		}
 		return d.call("find_slots", map[string]any{"duration_minutes": minutes, "start": s.Start, "end": s.End, "zone": s.Zone})
 	case "find_slots":
+		if msg, ok := toolError(last.content); ok {
+			return say(msg)
+		}
 		var v struct {
 			Exact *struct{ Free bool } `json:"exact"`
-			Error *struct{ Message string }
 		}
 		if json.Unmarshal([]byte(last.content), &v) != nil || v.Exact == nil {
 			return say("I could not check that time.")
@@ -218,6 +234,9 @@ func (d demoRun) list(when string) Response {
 		}
 		return d.call("list_events", v.Range)
 	case "list_events":
+		if msg, ok := toolError(last.content); ok {
+			return say(msg)
+		}
 		evs := events(last.content)
 		if len(evs) == 0 {
 			return say("Nothing is scheduled then.")
@@ -280,6 +299,9 @@ func (d demoRun) change(action, title, when string) Response {
 		var weeks []any
 		for _, c := range rs[:2] {
 			var v struct{ Range *span }
+			if msg, ok := toolError(c); ok {
+				return say(msg)
+			}
 			if json.Unmarshal([]byte(c), &v) != nil || v.Range == nil {
 				return say("I could not look at your calendar.")
 			}
@@ -295,6 +317,9 @@ func (d demoRun) change(action, title, when string) Response {
 	var match []event
 	seen := map[string]bool{}
 	for _, c := range d.of("list_events") {
+		if msg, ok := toolError(c); ok {
+			return say(msg)
+		}
 		for _, e := range events(c) {
 			if !seen[e.ID] && strings.Contains(strings.ToLower(e.Title), strings.ToLower(title)) {
 				seen[e.ID] = true

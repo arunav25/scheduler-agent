@@ -1,0 +1,13 @@
+{
+  "name": "slot-taken",
+  "now": "2027-03-12T15:00:00Z", "zone": "America/New_York",
+  "turns": [{"say": "Book Review tomorrow at 3pm for 30 minutes", "decide": "approve",
+             "between": {"title": "Offsite", "start": "2027-03-13T20:00:00Z", "end": "2027-03-13T21:00:00Z"}}],
+  "script": [
+    {"tools": [{"name": "resolve_time", "input": {"expression": "tomorrow at 3pm"}}]},
+    {"tools": [{"name": "propose_change", "input": {"action": "create", "title": "Review", "start": "2027-03-13T20:00:00Z", "duration_minutes": 30, "zone": "America/New_York"}}]},
+    {"text": "That time was just taken. Want another?"}
+  ],
+  "outcome": {"events": [{"title": "Offsite", "start": "2027-03-13T20:00:00Z", "minutes": 60}], "approved": 1, "writes": 0},
+  "strict": {"tools": ["resolve_time", "propose_change"], "saw": ["slot_taken"]}
+}

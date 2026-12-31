@@ -18,9 +18,10 @@ GOOGLE_PORT := 8085
 
 CHECK := docker run --rm -v "$(CURDIR)":/src:ro -v scheduler-agent-go-cache:/cache scheduler-agent-check
 
-.PHONY: google-login help up down logs ps health chat test check check-image generate
+.PHONY: google-login help up down logs ps health chat test check check-image generate evals evals-live
 
 SQLC_VERSION := v1.30.0
+GOVULNCHECK_VERSION := v1.11.0
 
 help: ## List the commands
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  make %-8s %s\n", $$1, $$2}'
@@ -52,8 +53,17 @@ health: ## Check that the app answers
 test: check-image ## Run the tests with the race detector and a throwaway Postgres
 	$(CHECK) bash scripts/ci/with-postgres.sh go test -race ./...
 
-check: check-image ## Check formatting, vet, build and tests
-	$(CHECK) bash -c 'files=$$(gofmt -l .); test -z "$$files" || { echo "needs gofmt: $$files"; exit 1; }; go vet ./... && go build ./... && bash scripts/ci/with-postgres.sh go test -race ./...'
+check: check-image ## Check formatting, vet, build, tests and known vulnerabilities (needs network)
+	$(CHECK) bash -c 'files=$$(gofmt -l .); test -z "$$files" || { echo "needs gofmt: $$files"; exit 1; }; go vet ./... && go build ./... && bash scripts/ci/with-postgres.sh go test -race ./... && go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...'
+
+evals: check-image ## Run the scenarios with the scripted model (no key, no cost)
+	$(CHECK) bash scripts/ci/with-postgres.sh go run ./evals $(EVALS_ARGS)
+
+# The key is read from the shell or .env and passed by name: it is never on a command line.
+evals-live: export ANTHROPIC_API_KEY := $(or $(ANTHROPIC_API_KEY),$(call dotenv,ANTHROPIC_API_KEY))
+evals-live: export ANTHROPIC_MODEL := $(or $(ANTHROPIC_MODEL),$(call dotenv,ANTHROPIC_MODEL))
+evals-live: check-image ## Run the scenarios against Claude (costs money; add EVALS_ARGS=-yes)
+	@docker run --rm -e ANTHROPIC_API_KEY -e ANTHROPIC_MODEL -v "$(CURDIR)":/src:ro -v scheduler-agent-go-cache:/cache scheduler-agent-check bash scripts/ci/with-postgres.sh go run ./evals -live $(EVALS_ARGS)
 
 generate: ## Regenerate the store's sqlc code (pinned version)
 	go run github.com/sqlc-dev/sqlc/cmd/sqlc@$(SQLC_VERSION) generate -f internal/store/sqlc.yaml

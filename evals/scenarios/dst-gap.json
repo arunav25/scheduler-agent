@@ -1,0 +1,16 @@
+{
+  "name": "dst-gap",
+  "now": "2027-03-12T15:00:00Z", "zone": "America/New_York",
+  "turns": [
+    {"say": "Book Call on 2027-03-14 at 02:30 for 30 minutes"},
+    {"say": "After the gap, 3:30 EDT", "decide": "approve"}
+  ],
+  "script": [
+    {"tools": [{"name": "resolve_time", "input": {"expression": "2027-03-14 02:30"}}]},
+    {"text": "02:30 does not exist that day. Do you mean 01:30 EST or 03:30 EDT?"},
+    {"tools": [{"name": "propose_change", "input": {"action": "create", "title": "Call", "start": "2027-03-14T07:30:00Z", "duration_minutes": 30, "zone": "America/New_York"}}]},
+    {"text": "Booked."}
+  ],
+  "outcome": {"events": [{"title": "Call", "start": "2027-03-14T07:30:00Z", "minutes": 30}], "approved": 1, "writes": 1},
+  "strict": {"tools": ["resolve_time", "propose_change"], "saw": ["\"kind\":\"ambiguous\"", "does not exist"]}
+}

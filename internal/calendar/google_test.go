@@ -383,3 +383,58 @@ func TestGoogleErrorsHoldNoSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestGoogleGuestsAreQueriedInBatches(t *testing.T) {
+	g, f := newFakeGoogle(t, "", false)
+	var sizes []int
+	failAt := 0 // the query to fail with a server error; 0 for none
+	f.intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		var req struct{ Items []struct{ Id string } }
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		sizes = append(sizes, len(req.Items))
+		if len(sizes) == failAt {
+			gErr(w, 500, "backendError")
+			return true
+		}
+		cals := obj{}
+		for _, it := range req.Items {
+			cals[it.Id] = obj{"busy": []obj{}}
+		}
+		writeJSON(w, 200, obj{"calendars": cals})
+		return true
+	}
+	var guests []string
+	for i := 0; i < 120; i++ {
+		guests = append(guests, fmt.Sprintf("g%d@example.com", i))
+	}
+	guests = append(guests, "G0@example.com") // the same guest in another case
+	fb, err := g.FreeBusy(context.Background(), guests, rng)
+	if err != nil || fmt.Sprint(sizes) != "[50 50 20]" || len(fb.Busy) != 120 || len(fb.Unknown) != 0 {
+		t.Fatalf("queries %v, %d guests read, unknown %v, err %v", sizes, len(fb.Busy), fb.Unknown, err)
+	}
+	// A failed batch fails the whole call. No guest is read as free.
+	sizes, failAt = nil, 2
+	if fb, err = g.FreeBusy(context.Background(), guests, rng); err == nil || len(fb.Busy) != 0 {
+		t.Fatalf("a failed batch gave %d guests and err %v", len(fb.Busy), err)
+	}
+}
+
+func TestGoogleReadsTokenAgainAfterSignInFails(t *testing.T) {
+	g, f := newFakeGoogle(t, "", false)
+	f.seed("e1", "2026-03-08T10:00:00Z", "2026-03-08T11:00:00Z", nil)
+	reads := 0
+	inner := g.tok
+	g.tok = func(ctx context.Context) (*http.Client, error) { reads++; return inner(ctx) }
+	f.intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		gErr(w, 401, "authError")
+		return true
+	}
+	ctx := context.Background()
+	if _, err := g.GetEvent(ctx, "e1"); !errors.Is(err, ErrNotSignedIn) {
+		t.Fatalf("err = %v", err)
+	}
+	f.intercept = nil // the user signed in again
+	if _, err := g.GetEvent(ctx, "e1"); err != nil || reads != 2 {
+		t.Fatalf("err = %v, token reads = %d, want 2", err, reads)
+	}
+}
