@@ -212,7 +212,7 @@ func TestToolErrors(t *testing.T) {
 		{"unknown field", "find_slots", `{"bogus":1}`, "invalid_input", false},
 		{"unknown tool", "delete_event", `{}`, "unknown_tool", false},
 		{"range not from resolve_time", "list_events", rangeInput(""), "unresolved_range", false},
-		{"single instant", "find_slots", `{"start":"2026-06-11T19:00:00Z","end":"2026-06-11T19:00:00Z","zone":"` + zoneNY + `","duration_minutes":30}`, "need_window", true},
+		{"single instant", "list_events", `{"start":"2026-06-11T19:00:00Z","end":"2026-06-11T19:00:00Z","zone":"` + zoneNY + `"}`, "need_window", true},
 		{"invented attendee", "find_slots", rangeInput(`,"duration_minutes":30,"attendees":["bob"]`), "need_email", true},
 	}
 	for _, c := range tests {

@@ -108,6 +108,26 @@ func validTimes(start, end time.Time) error {
 	return nil
 }
 
+func validateCreate(key string, e Event) error {
+	if key == "" {
+		return InvalidError{"key", "required"}
+	}
+	if err := validTimes(e.Start, e.End); err != nil {
+		return err
+	}
+	if _, err := time.LoadLocation(e.Zone); err != nil || e.Zone == "" || e.Zone == "Local" {
+		return InvalidError{"zone", "must be an IANA zone name"}
+	}
+	if contains(e.Attendees, "") {
+		return InvalidError{"attendees", "empty attendee ID"}
+	}
+	return nil
+}
+
+func sortUnknown(u []FreeBusyUnknownError) {
+	sort.Slice(u, func(i, j int) bool { return u[i].Attendee < u[j].Attendee })
+}
+
 // ListEvents returns events that overlap r, sorted by start then ID.
 func (f *Fake) ListEvents(ctx context.Context, r when.Range) ([]Event, error) {
 	if err := f.begin(ctx, "list events"); err != nil {
@@ -161,11 +181,11 @@ func (f *Fake) FreeBusy(ctx context.Context, attendees []string, r when.Range) (
 		}
 		busy := []Busy{}
 		for _, e := range f.overlapping(r, func(e Event) bool { return a == Me || contains(e.Attendees, a) }) {
-			busy = append(busy, Busy{e.Start, e.End})
+			busy = append(busy, Busy{e.Start, e.End, e.ID})
 		}
 		fb.Busy[a] = busy
 	}
-	sort.Slice(fb.Unknown, func(i, j int) bool { return fb.Unknown[i].Attendee < fb.Unknown[j].Attendee })
+	sortUnknown(fb.Unknown)
 	return fb, nil
 }
 
@@ -180,17 +200,8 @@ func contains(s []string, v string) bool {
 
 // Create stores e. A repeat with the same key returns the first event.
 func (f *Fake) Create(ctx context.Context, key string, e Event) (Event, error) {
-	if key == "" {
-		return Event{}, InvalidError{"key", "required"}
-	}
-	if err := validTimes(e.Start, e.End); err != nil {
+	if err := validateCreate(key, e); err != nil {
 		return Event{}, err
-	}
-	if _, err := time.LoadLocation(e.Zone); err != nil || e.Zone == "" || e.Zone == "Local" {
-		return Event{}, InvalidError{"zone", "must be an IANA zone name"}
-	}
-	if contains(e.Attendees, "") {
-		return Event{}, InvalidError{"attendees", "empty attendee ID"}
 	}
 	if err := f.begin(ctx, "create"); err != nil {
 		return Event{}, err
@@ -252,7 +263,7 @@ func (f *Fake) Cancel(ctx context.Context, key, id, version string) error {
 		return err
 	}
 	delete(f.events, id)
-	f.keys[k] = Event{}
+	f.keys[k] = Event{ID: id}
 	return nil
 }
 
@@ -266,4 +277,18 @@ func (f *Fake) current(id, version string) (Event, error) {
 		return Event{}, ConflictError{ID: id}
 	}
 	return e, nil
+}
+
+// Applied reports whether a write with key was applied.
+func (f *Fake) Applied(ctx context.Context, key string) (Event, bool, error) {
+	if err := f.begin(ctx, "applied"); err != nil {
+		return Event{}, false, err
+	}
+	defer f.mu.Unlock()
+	for _, op := range []string{"create", "move", "cancel"} {
+		if e, ok := f.keys[opKey{op, key}]; ok {
+			return clone(e), true, nil
+		}
+	}
+	return Event{}, false, nil
 }

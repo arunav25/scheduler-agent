@@ -135,37 +135,59 @@ func buildMessages(thread []store.Step) ([]llm.Message, error) {
 	return msgs, nil
 }
 
-// resolvedRanges lists every range resolve_time returned in the thread,
-// including the options of ambiguous results.
-func resolvedRanges(thread []store.Step) []when.Range {
-	type rng struct {
-		Start time.Time `json:"start"`
-		End   time.Time `json:"end"`
-	}
-	var out []when.Range
+type rng struct {
+	Start time.Time `json:"start"`
+	End   time.Time `json:"end"`
+}
+
+func (r rng) when() when.Range { return when.Range{Start: r.Start, End: r.End} }
+
+// threadFacts reads what the thread's tool results established. runID is the
+// run being driven: options of an ambiguous time count for propose_change
+// only when they were returned in an earlier run, so the user has chosen.
+func threadFacts(thread []store.Step, runID string) (resolved, proposable []when.Range, slotStarts map[int64]bool) {
+	slotStarts = map[int64]bool{}
 	for _, st := range thread {
 		if st.Kind != store.StepToolResult {
 			continue
 		}
 		var p resultPayload
-		if json.Unmarshal(st.Payload, &p) != nil || p.Name != "resolve_time" {
+		if json.Unmarshal(st.Payload, &p) != nil {
 			continue
 		}
-		var res struct {
-			Range   *rng `json:"range"`
-			Options []struct {
-				Range rng `json:"range"`
-			} `json:"options"`
-		}
-		if json.Unmarshal([]byte(p.Content), &res) != nil {
-			continue
-		}
-		if res.Range != nil {
-			out = append(out, when.Range{Start: res.Range.Start, End: res.Range.End})
-		}
-		for _, o := range res.Options {
-			out = append(out, when.Range{Start: o.Range.Start, End: o.Range.End})
+		switch p.Name {
+		case "resolve_time":
+			var res struct {
+				Range   *rng `json:"range"`
+				Options []struct {
+					Range rng `json:"range"`
+				} `json:"options"`
+			}
+			if json.Unmarshal([]byte(p.Content), &res) != nil {
+				continue
+			}
+			if res.Range != nil {
+				resolved = append(resolved, res.Range.when())
+				proposable = append(proposable, res.Range.when())
+			}
+			for _, o := range res.Options {
+				resolved = append(resolved, o.Range.when())
+				if st.RunID != runID {
+					proposable = append(proposable, o.Range.when())
+				}
+			}
+		case "find_slots":
+			var res struct {
+				Slots []struct {
+					Start time.Time `json:"start"`
+				} `json:"slots"`
+			}
+			if json.Unmarshal([]byte(p.Content), &res) == nil {
+				for _, s := range res.Slots {
+					slotStarts[s.Start.Unix()] = true
+				}
+			}
 		}
 	}
-	return out
+	return resolved, proposable, slotStarts
 }

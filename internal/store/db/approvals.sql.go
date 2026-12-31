@@ -30,46 +30,8 @@ func (q *Queries) ApproveApproval(ctx context.Context, arg ApproveApprovalParams
 	return result.RowsAffected(), nil
 }
 
-const decidePending = `-- name: DecidePending :execrows
-UPDATE approvals SET status = $2, decided_at = $3
-WHERE id = $1 AND status = 'pending'
-`
-
-type DecidePendingParams struct {
-	ID        string
-	Status    string
-	DecidedAt *time.Time
-}
-
-func (q *Queries) DecidePending(ctx context.Context, arg DecidePendingParams) (int64, error) {
-	result, err := q.db.Exec(ctx, decidePending, arg.ID, arg.Status, arg.DecidedAt)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const finishApproved = `-- name: FinishApproved :execrows
-UPDATE approvals SET status = $2, decided_at = $3
-WHERE id = $1 AND status = 'approved'
-`
-
-type FinishApprovedParams struct {
-	ID        string
-	Status    string
-	DecidedAt *time.Time
-}
-
-func (q *Queries) FinishApproved(ctx context.Context, arg FinishApprovedParams) (int64, error) {
-	result, err := q.db.Exec(ctx, finishApproved, arg.ID, arg.Status, arg.DecidedAt)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const getApproval = `-- name: GetApproval :one
-SELECT id, run_id, action, details, draft_hash, idempotency_key, status, superseded_by, created_at, decided_at FROM approvals WHERE id = $1
+SELECT id, run_id, action, details, draft_hash, idempotency_key, status, superseded_by, created_at, decided_at, call_id, settled_at, code, reason FROM approvals WHERE id = $1
 `
 
 func (q *Queries) GetApproval(ctx context.Context, id string) (Approval, error) {
@@ -86,12 +48,42 @@ func (q *Queries) GetApproval(ctx context.Context, id string) (Approval, error) 
 		&i.SupersededBy,
 		&i.CreatedAt,
 		&i.DecidedAt,
+		&i.CallID,
+		&i.SettledAt,
+		&i.Code,
+		&i.Reason,
+	)
+	return i, err
+}
+
+const getOpenApproval = `-- name: GetOpenApproval :one
+SELECT id, run_id, action, details, draft_hash, idempotency_key, status, superseded_by, created_at, decided_at, call_id, settled_at, code, reason FROM approvals WHERE run_id = $1 AND status IN ('pending', 'approved')
+`
+
+func (q *Queries) GetOpenApproval(ctx context.Context, runID string) (Approval, error) {
+	row := q.db.QueryRow(ctx, getOpenApproval, runID)
+	var i Approval
+	err := row.Scan(
+		&i.ID,
+		&i.RunID,
+		&i.Action,
+		&i.Details,
+		&i.DraftHash,
+		&i.IdempotencyKey,
+		&i.Status,
+		&i.SupersededBy,
+		&i.CreatedAt,
+		&i.DecidedAt,
+		&i.CallID,
+		&i.SettledAt,
+		&i.Code,
+		&i.Reason,
 	)
 	return i, err
 }
 
 const getPendingApproval = `-- name: GetPendingApproval :one
-SELECT id, run_id, action, details, draft_hash, idempotency_key, status, superseded_by, created_at, decided_at FROM approvals WHERE run_id = $1 AND status = 'pending'
+SELECT id, run_id, action, details, draft_hash, idempotency_key, status, superseded_by, created_at, decided_at, call_id, settled_at, code, reason FROM approvals WHERE run_id = $1 AND status = 'pending'
 `
 
 func (q *Queries) GetPendingApproval(ctx context.Context, runID string) (Approval, error) {
@@ -108,6 +100,10 @@ func (q *Queries) GetPendingApproval(ctx context.Context, runID string) (Approva
 		&i.SupersededBy,
 		&i.CreatedAt,
 		&i.DecidedAt,
+		&i.CallID,
+		&i.SettledAt,
+		&i.Code,
+		&i.Reason,
 	)
 	return i, err
 }
@@ -124,13 +120,14 @@ func (q *Queries) HasApprovedApproval(ctx context.Context, runID string) (bool, 
 }
 
 const insertApproval = `-- name: InsertApproval :one
-INSERT INTO approvals (run_id, action, details, draft_hash, idempotency_key, status, created_at)
-VALUES ($1, $2, $3, $4, $5, 'pending', $6)
-RETURNING id, run_id, action, details, draft_hash, idempotency_key, status, superseded_by, created_at, decided_at
+INSERT INTO approvals (run_id, call_id, action, details, draft_hash, idempotency_key, status, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7)
+RETURNING id, run_id, action, details, draft_hash, idempotency_key, status, superseded_by, created_at, decided_at, call_id, settled_at, code, reason
 `
 
 type InsertApprovalParams struct {
 	RunID          string
+	CallID         string
 	Action         string
 	Details        json.RawMessage
 	DraftHash      string
@@ -141,6 +138,7 @@ type InsertApprovalParams struct {
 func (q *Queries) InsertApproval(ctx context.Context, arg InsertApprovalParams) (Approval, error) {
 	row := q.db.QueryRow(ctx, insertApproval,
 		arg.RunID,
+		arg.CallID,
 		arg.Action,
 		arg.Details,
 		arg.DraftHash,
@@ -159,26 +157,16 @@ func (q *Queries) InsertApproval(ctx context.Context, arg InsertApprovalParams) 
 		&i.SupersededBy,
 		&i.CreatedAt,
 		&i.DecidedAt,
+		&i.CallID,
+		&i.SettledAt,
+		&i.Code,
+		&i.Reason,
 	)
 	return i, err
 }
 
-const linkSuperseded = `-- name: LinkSuperseded :exec
-UPDATE approvals SET superseded_by = $2 WHERE id = $1
-`
-
-type LinkSupersededParams struct {
-	ID           string
-	SupersededBy *string
-}
-
-func (q *Queries) LinkSuperseded(ctx context.Context, arg LinkSupersededParams) error {
-	_, err := q.db.Exec(ctx, linkSuperseded, arg.ID, arg.SupersededBy)
-	return err
-}
-
 const listApprovedApprovals = `-- name: ListApprovedApprovals :many
-SELECT id, run_id, action, details, draft_hash, idempotency_key, status, superseded_by, created_at, decided_at FROM approvals WHERE status = 'approved' ORDER BY decided_at, id
+SELECT id, run_id, action, details, draft_hash, idempotency_key, status, superseded_by, created_at, decided_at, call_id, settled_at, code, reason FROM approvals WHERE status = 'approved' AND settled_at IS NULL ORDER BY decided_at, id
 `
 
 func (q *Queries) ListApprovedApprovals(ctx context.Context) ([]Approval, error) {
@@ -201,6 +189,10 @@ func (q *Queries) ListApprovedApprovals(ctx context.Context) ([]Approval, error)
 			&i.SupersededBy,
 			&i.CreatedAt,
 			&i.DecidedAt,
+			&i.CallID,
+			&i.SettledAt,
+			&i.Code,
+			&i.Reason,
 		); err != nil {
 			return nil, err
 		}
@@ -212,8 +204,38 @@ func (q *Queries) ListApprovedApprovals(ctx context.Context) ([]Approval, error)
 	return items, nil
 }
 
+const settleApproval = `-- name: SettleApproval :execrows
+UPDATE approvals
+SET status = $3, settled_at = $4, decided_at = COALESCE(decided_at, $4), code = $5, reason = $6
+WHERE id = $1 AND status = $2
+`
+
+type SettleApprovalParams struct {
+	ID        string
+	Status    string
+	Status_2  string
+	SettledAt *time.Time
+	Code      string
+	Reason    string
+}
+
+func (q *Queries) SettleApproval(ctx context.Context, arg SettleApprovalParams) (int64, error) {
+	result, err := q.db.Exec(ctx, settleApproval,
+		arg.ID,
+		arg.Status,
+		arg.Status_2,
+		arg.SettledAt,
+		arg.Code,
+		arg.Reason,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const supersedePending = `-- name: SupersedePending :execrows
-UPDATE approvals SET status = 'superseded', decided_at = $2
+UPDATE approvals SET status = 'superseded', decided_at = $2, settled_at = $2
 WHERE run_id = $1 AND status = 'pending'
 `
 
