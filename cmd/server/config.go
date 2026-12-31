@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"net"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -33,6 +34,8 @@ type Config struct {
 	GoogleCredsFile string
 	GoogleTokenFile string
 	GoogleUpdates   string // none or all
+
+	WhisperURL string // base URL of the whisper server; empty means voice is off
 
 	APIToken     string // bearer token; empty means no authentication (loopback only)
 	AllowedHosts string // extra Host names, comma-separated
@@ -84,6 +87,12 @@ func loadConfig(getenv func(string) string) (Config, error) {
 	}
 	cfg.APIToken = strings.TrimSpace(getenv("API_TOKEN"))
 	cfg.AllowedHosts = getenv("ALLOWED_HOSTS")
+	if u := strings.TrimSpace(getenv("WHISPER_URL")); u != "" {
+		if p, err := url.Parse(u); err != nil || (p.Scheme != "http" && p.Scheme != "https") || p.Host == "" {
+			return Config{}, errors.New("WHISPER_URL must be an http or https URL")
+		}
+		cfg.WhisperURL = u
+	}
 	if cfg.APIToken == "" && !loopbackHost(cfg.Host) {
 		return Config{}, errors.New("API_TOKEN is required when HOST is not a loopback address")
 	}

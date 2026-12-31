@@ -282,7 +282,7 @@ func (env toolEnv) covers(t time.Time) bool {
 // calendarFail hides the calendar error from the model.
 func calendarFail(err error) *toolError {
 	if errors.Is(err, calendar.ErrNotSignedIn) {
-		return fail("calendar_not_signed_in", "The calendar is not signed in. Ask the user to run make google-login.", "Tell the user to run make google-login, then try again.")
+		return fail("calendar_not_signed_in", "The calendar is not signed in. Run make google-login to sign in.", "Tell the user to run make google-login, then try again.")
 	}
 	return fail("calendar_unavailable", "The calendar could not be read.", "Tell the user the calendar is not reachable now.")
 }

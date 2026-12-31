@@ -38,6 +38,12 @@ services:
       GOOGLE_SEND_UPDATES: "${GOOGLE_SEND_UPDATES:-}"
       GOOGLE_CREDENTIALS_FILE: /google/credentials.json
       GOOGLE_TOKEN_FILE: /google/token.json
+      # Voice notes. With the voice profile off, this name does not resolve and
+      # POST /transcriptions answers 503. The one-off client (make voice) uses
+      # the host name "server".
+      WHISPER_URL: http://whisper:8080
+      ALLOWED_HOSTS: "server,${ALLOWED_HOSTS:-}"
+    networks: [default, voice]
     # make sets RUN_AS to your user, so the server can read and replace the
     # token file in ./google. Without make the image user is used.
     user: "${RUN_AS:-65532:65532}"
@@ -55,6 +61,35 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  # Speech to text, only with COMPOSE_PROFILES=voice (see the README). It handles
+  # untrusted audio with ffmpeg, so it is locked down: no published port, no
+  # internet (internal network), read-only, no capabilities, no logs (it would
+  # log the text).
+  whisper:
+    profiles: [voice]
+    build: ./whisper
+    init: true # as process 1 the server would ignore the stop signal
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 2g
+    logging:
+      driver: none
+    networks: [voice]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 60s
+
+networks:
+  voice:
+    internal: true
 
 volumes:
   pgdata:

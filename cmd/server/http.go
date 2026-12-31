@@ -18,6 +18,7 @@ import (
 	"github.com/arunav25/scheduler-agent/internal/agent"
 	"github.com/arunav25/scheduler-agent/internal/clock"
 	"github.com/arunav25/scheduler-agent/internal/store"
+	"github.com/arunav25/scheduler-agent/internal/voice"
 )
 
 const (
@@ -42,6 +43,8 @@ type server struct {
 	token     [32]byte // SHA-256 of the API token
 	useAuth   bool
 	hosts     map[string]bool
+	voice     voice.Transcriber // nil: voice notes are off
+	voiceSlot chan struct{}     // one transcription at a time
 
 	streams   chan struct{} // slots for open event streams
 	done      chan struct{} // closed at shutdown: streams end
@@ -57,6 +60,7 @@ func (s *server) handler() http.Handler {
 	})
 	mux.HandleFunc("GET /ready", s.ready)
 	mux.HandleFunc("POST /threads", s.createThread)
+	mux.HandleFunc("POST /transcriptions", s.transcribe)
 	mux.HandleFunc("GET /threads/{id}", s.getThread)
 	mux.HandleFunc("POST /threads/{id}/messages", s.postMessage)
 	mux.HandleFunc("GET /threads/{id}/events", s.events)
@@ -87,9 +91,16 @@ func (s *server) guard(next http.Handler) http.Handler {
 				return
 			}
 		}
-		if r.Method == http.MethodPost && !jsonContentType(r.Header.Get("Content-Type")) {
-			writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Send Content-Type: application/json.")
-			return
+		if r.Method == http.MethodPost {
+			if r.URL.Path == "/transcriptions" {
+				if mt, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";"); !strings.EqualFold(strings.TrimSpace(mt), "multipart/form-data") {
+					writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Send Content-Type: multipart/form-data with one file part named file.")
+					return
+				}
+			} else if !jsonContentType(r.Header.Get("Content-Type")) {
+				writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Send Content-Type: application/json.")
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})

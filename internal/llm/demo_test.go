@@ -8,7 +8,7 @@ import (
 
 // A tool error is repeated to the user. It is never read as an empty calendar.
 func TestDemoRepeatsToolError(t *testing.T) {
-	const msg = "The calendar is not signed in. Ask the user to run make google-login."
+	const msg = "The calendar is not signed in. Run make google-login to sign in."
 	errJSON := `{"error":{"code":"calendar_not_signed_in","message":"` + msg + `"}}`
 	week := `{"kind":"resolved","range":{"start":"2026-06-08T04:00:00Z","end":"2026-06-15T04:00:00Z","zone":"UTC"}}`
 	for _, c := range []struct {

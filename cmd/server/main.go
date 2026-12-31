@@ -24,6 +24,7 @@ import (
 	"github.com/arunav25/scheduler-agent/internal/clock"
 	"github.com/arunav25/scheduler-agent/internal/llm"
 	"github.com/arunav25/scheduler-agent/internal/store"
+	"github.com/arunav25/scheduler-agent/internal/voice"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -113,7 +114,10 @@ func newServer(ctx context.Context, cfg Config, clk clock.Clock, model llm.Model
 		Store: st, Log: log, Zone: cfg.Zone, WorkHours: cfg.WorkHours, WorkDays: cfg.WorkDays})
 	s := &server{log: log, clk: clk, store: st, agent: a, hub: h, ping: pool.Ping, hasModel: model != nil, zone: cfg.Zone, modelName: modelName(model),
 		hosts: hostSet(cfg.AllowedHosts), streams: make(chan struct{}, cfg.MaxStreams), done: make(chan struct{}),
-		poll: 2 * time.Second, keepalive: 15 * time.Second}
+		poll: 2 * time.Second, keepalive: 15 * time.Second, voiceSlot: make(chan struct{}, 1)}
+	if cfg.WhisperURL != "" {
+		s.voice = voice.NewWhisper(cfg.WhisperURL)
+	}
 	if cfg.APIToken != "" {
 		s.useAuth, s.token = true, sha256.Sum256([]byte(cfg.APIToken))
 	}

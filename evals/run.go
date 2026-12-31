@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/arunav25/scheduler-agent/internal/agent"
 	"github.com/arunav25/scheduler-agent/internal/calendar"
@@ -135,7 +136,7 @@ func runScenario(ctx context.Context, url string, sc Scenario, m llm.Model) (res
 			return false
 		}
 		if out.Status != agent.StatusDone && out.Status != agent.StatusWaiting {
-			fail("run ended with status %s", out.Status)
+			fail("run ended with status %s: %s", out.Status, cleanAnswer(out.Answer))
 			return false
 		}
 		cur = out.Draft
@@ -237,4 +238,22 @@ func toolNames(steps []store.Step) []string {
 		}
 	}
 	return names
+}
+
+// cleanAnswer makes the agent's reply safe for one terminal line: control
+// characters go, lines are joined, and it is cut to 300 runes.
+func cleanAnswer(s string) string {
+	s = strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' || r == '\t' {
+			return ' '
+		}
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)), " ")
+	if r := []rune(s); len(r) > 300 {
+		s = string(r[:300]) + "…"
+	}
+	return s
 }
