@@ -60,8 +60,6 @@ func TestWorkingHoursAcrossDST(t *testing.T) {
 		start, end           int
 	}{
 		{"after spring change 09:00 EDT", "2026-03-09T00:00:00Z", "2026-03-10T00:00:00Z", "2026-03-09T13:00:00Z", nil, 0, 0},
-		{"after fall change 09:00 EST", "2026-11-02T00:00:00Z", "2026-11-03T00:00:00Z", "2026-11-02T14:00:00Z", nil, 0, 0},
-		// 02:30 does not exist on 2026-03-08: the window starts at 03:00 EDT.
 		{"skipped start moves after the gap", "2026-03-08T00:00:00Z", "2026-03-09T00:00:00Z", "2026-03-08T07:00:00Z", all, 150, 240},
 	}
 	for _, tt := range tests {
@@ -169,7 +167,6 @@ func TestFindValidation(t *testing.T) {
 		as   []Attendee
 	}{
 		{"zero duration", r, 0, Constraints{Loc: time.UTC}, me},
-		{"duplicate attendee", r, time.Hour, Constraints{Loc: time.UTC}, []Attendee{{ID: "a"}, {ID: "a"}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

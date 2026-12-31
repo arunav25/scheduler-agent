@@ -1,0 +1,14 @@
+{
+  "name": "cancel",
+  "now": "2027-03-12T15:00:00Z", "zone": "America/New_York",
+  "seed": [{"title": "Dentist", "start": "2027-03-15T15:00:00Z", "end": "2027-03-15T16:00:00Z"}],
+  "turns": [{"say": "Cancel my Dentist on Monday", "decide": "approve"}],
+  "script": [
+    {"tools": [{"name": "resolve_time", "input": {"expression": "monday"}}]},
+    {"tools": [{"name": "list_events", "input": {"start": "2027-03-15T04:00:00Z", "end": "2027-03-16T04:00:00Z", "zone": "America/New_York"}}]},
+    {"tools": [{"name": "propose_change", "input": {"action": "cancel", "event_id": "evt-1"}}]},
+    {"text": "Cancelled."}
+  ],
+  "outcome": {"events": [], "approved": 1, "writes": 1},
+  "strict": {"tools": ["resolve_time", "list_events", "propose_change"]}
+}

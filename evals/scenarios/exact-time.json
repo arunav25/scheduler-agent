@@ -1,0 +1,13 @@
+{
+  "name": "exact-time",
+  "now": "2027-03-12T15:00:00Z", "zone": "America/New_York",
+  "turns": [{"say": "Book Sync tomorrow at 3pm for 30 minutes", "decide": "approve"}],
+  "script": [
+    {"tools": [{"name": "resolve_time", "input": {"expression": "tomorrow at 3pm"}}]},
+    {"tools": [{"name": "find_slots", "input": {"duration_minutes": 30, "start": "2027-03-13T20:00:00Z", "end": "2027-03-13T20:00:00Z", "zone": "America/New_York"}}]},
+    {"tools": [{"name": "propose_change", "input": {"action": "create", "title": "Sync", "start": "2027-03-13T20:00:00Z", "duration_minutes": 30, "zone": "America/New_York"}}]},
+    {"text": "Booked."}
+  ],
+  "outcome": {"events": [{"title": "Sync", "start": "2027-03-13T20:00:00Z", "minutes": 30}], "approved": 1, "writes": 1},
+  "strict": {"tools": ["resolve_time", "find_slots", "propose_change"]}
+}

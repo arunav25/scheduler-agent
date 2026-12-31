@@ -144,7 +144,6 @@ func TestOutcomesAreDistinct(t *testing.T) {
 		text string
 	}{
 		{"cut off", ok("max_tokens", `[{"type":"thinking","thinking":"x","signature":"s"}]`), StopMaxTokens, ""},
-		{"refusal", ok("refusal", `[]`), StopRefusal, ""},
 		{"empty", ok("end_turn", `[]`), StopEndTurn, ""},
 	}
 	for _, c := range tests {

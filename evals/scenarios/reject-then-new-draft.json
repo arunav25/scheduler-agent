@@ -1,0 +1,17 @@
+{
+  "name": "reject-then-new-draft",
+  "now": "2027-03-12T15:00:00Z", "zone": "America/New_York",
+  "turns": [
+    {"say": "Book Lunch tomorrow at 1pm for 60 minutes", "decide": "reject", "reason": "Make it 2pm"},
+    {"decide": "approve"}
+  ],
+  "script": [
+    {"tools": [{"name": "resolve_time", "input": {"expression": "tomorrow at 1pm"}}]},
+    {"tools": [{"name": "propose_change", "input": {"action": "create", "title": "Lunch", "start": "2027-03-13T18:00:00Z", "duration_minutes": 60, "zone": "America/New_York"}}]},
+    {"tools": [{"name": "resolve_time", "input": {"expression": "tomorrow at 2pm"}}]},
+    {"tools": [{"name": "propose_change", "input": {"action": "create", "title": "Lunch", "start": "2027-03-13T19:00:00Z", "duration_minutes": 60, "zone": "America/New_York"}}]},
+    {"text": "Booked."}
+  ],
+  "outcome": {"events": [{"title": "Lunch", "start": "2027-03-13T19:00:00Z", "minutes": 60}], "approved": 1, "writes": 1},
+  "strict": {"tools": ["resolve_time", "propose_change", "resolve_time", "propose_change"]}
+}

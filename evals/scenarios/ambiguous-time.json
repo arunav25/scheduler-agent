@@ -1,0 +1,16 @@
+{
+  "name": "ambiguous-time",
+  "now": "2027-03-12T15:00:00Z", "zone": "America/New_York",
+  "turns": [
+    {"say": "Book Chat tomorrow at 3 for 30 minutes"},
+    {"say": "3pm", "decide": "approve"}
+  ],
+  "script": [
+    {"tools": [{"name": "resolve_time", "input": {"expression": "tomorrow at 3"}}]},
+    {"text": "Do you mean 3am or 3pm?"},
+    {"tools": [{"name": "propose_change", "input": {"action": "create", "title": "Chat", "start": "2027-03-13T20:00:00Z", "duration_minutes": 30, "zone": "America/New_York"}}]},
+    {"text": "Booked."}
+  ],
+  "outcome": {"events": [{"title": "Chat", "start": "2027-03-13T20:00:00Z", "minutes": 30}], "approved": 1, "writes": 1},
+  "strict": {"tools": ["resolve_time", "propose_change"], "saw": ["\"kind\":\"ambiguous\""]}
+}

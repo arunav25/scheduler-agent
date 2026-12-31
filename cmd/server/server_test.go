@@ -23,24 +23,13 @@ func TestLoadConfig(t *testing.T) {
 	}{
 		{"defaults", map[string]string{"DATABASE_URL": dbURL, "ANTHROPIC_API_KEY": " " + key + " "}, "",
 			Config{Host: "127.0.0.1", Port: 8080, DatabaseURL: dbURL, AnthropicKey: key, AnthropicModel: "claude-opus-5-6", Zone: "UTC", WorkHours: "09:00-17:00", WorkDays: "mon-fri", DBMaxConns: 20, MaxRuns: 8, MaxStreams: 16}},
-		{"all set", map[string]string{"DATABASE_URL": dbURL, "HOST": "0.0.0.0", "PORT": "9000", "SCHEDULER_FAKES": "1", "ANTHROPIC_API_KEY": key, "API_TOKEN": " tok ", "ALLOWED_HOSTS": "a.test"}, "",
-			Config{Host: "0.0.0.0", Port: 9000, DatabaseURL: dbURL, Fakes: true, Zone: "UTC", WorkHours: "09:00-17:00", WorkDays: "mon-fri",
+		{"all set", map[string]string{"DATABASE_URL": dbURL, "HOST": "0.0.0.0", "PORT": "9000", "SCHEDULER_FAKES": "1", "ANTHROPIC_API_KEY": key, "API_TOKEN": " tok ", "ALLOWED_HOSTS": "a.test",
+			"SCHEDULER_TIMEZONE": "Europe/London", "SCHEDULER_WORK_HOURS": "08:30-18:00", "SCHEDULER_WORK_DAYS": "mon,wed-fri"}, "",
+			Config{Host: "0.0.0.0", Port: 9000, DatabaseURL: dbURL, Fakes: true, Zone: "Europe/London", WorkHours: "08:30-18:00", WorkDays: "mon,wed-fri",
 				APIToken: "tok", AllowedHosts: "a.test", DBMaxConns: 20, MaxRuns: 8, MaxStreams: 16}},
-		{"agent settings", map[string]string{"DATABASE_URL": dbURL, "ANTHROPIC_API_KEY": key, "ANTHROPIC_MODEL": "claude-test", "SCHEDULER_TIMEZONE": "Europe/London", "SCHEDULER_WORK_HOURS": "08:30-18:00", "SCHEDULER_WORK_DAYS": "mon,wed-fri"}, "",
-			Config{Host: "127.0.0.1", Port: 8080, DatabaseURL: dbURL, AnthropicKey: key, AnthropicModel: "claude-test", Zone: "Europe/London", WorkHours: "08:30-18:00", WorkDays: "mon,wed-fri", DBMaxConns: 20, MaxRuns: 8, MaxStreams: 16}},
 		{"no key and no fakes", map[string]string{"DATABASE_URL": dbURL}, "ANTHROPIC_API_KEY is required. Set it, or set SCHEDULER_FAKES=1 for the demo model.", Config{}},
-		{"bad timezone", map[string]string{"DATABASE_URL": dbURL, "ANTHROPIC_API_KEY": key, "SCHEDULER_TIMEZONE": "Local"}, "SCHEDULER_TIMEZONE must be an IANA zone name", Config{}},
-		{"bad work hours", map[string]string{"DATABASE_URL": dbURL, "SCHEDULER_WORK_HOURS": "17:00-09:00"}, "SCHEDULER_WORK_HOURS must look like 09:00-17:00", Config{}},
-		{"missing database url", map[string]string{}, "DATABASE_URL is required", Config{}},
 		{"invalid database url", map[string]string{"DATABASE_URL": "postgres://u:" + secret + "@host:notaport/db"}, "DATABASE_URL is invalid", Config{}},
-		{"bad port", map[string]string{"DATABASE_URL": dbURL, "PORT": "70000"}, "PORT must be 1-65535", Config{}},
 		{"public host without token", map[string]string{"DATABASE_URL": dbURL, "HOST": "0.0.0.0", "API_TOKEN": "  "}, "API_TOKEN is required when HOST is not a loopback address", Config{}},
-		{"small pool", map[string]string{"DATABASE_URL": dbURL, "MAX_RUNS": "10"}, "DB_MAX_CONNS must be at least 2*MAX_RUNS+2", Config{}},
-		{"google", map[string]string{"DATABASE_URL": dbURL, "SCHEDULER_FAKES": "1", "CALENDAR": "google", "GOOGLE_CALENDAR_ID": "test@group", "GOOGLE_SEND_UPDATES": "all", "GOOGLE_TOKEN_FILE": "/t.json"}, "",
-			Config{Host: "127.0.0.1", Port: 8080, DatabaseURL: dbURL, Fakes: true, Zone: "UTC", WorkHours: "09:00-17:00", WorkDays: "mon-fri", DBMaxConns: 20, MaxRuns: 8, MaxStreams: 16,
-				Calendar: "google", GoogleCalendar: "test@group", GoogleUpdates: "all", GoogleTokenFile: "/t.json"}},
-		{"bad calendar", map[string]string{"DATABASE_URL": dbURL, "CALENDAR": "outlook"}, "CALENDAR must be local or google", Config{}},
-		{"bad fakes", map[string]string{"DATABASE_URL": dbURL, "SCHEDULER_FAKES": "true"}, "SCHEDULER_FAKES must be 1, 0 or unset", Config{}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

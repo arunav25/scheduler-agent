@@ -46,7 +46,7 @@ func (g *Google) Create(ctx context.Context, key string, e Event) (Event, error)
 	}
 	svc, err := g.service(ctx)
 	if err != nil {
-		return Event{}, classify("create", err)
+		return Event{}, g.fail("create", err)
 	}
 	id := derivedID(key)
 	it := &gcal.Event{Id: id, Summary: e.Title, Start: g.when(e.Start, e.Zone), End: g.when(e.End, e.Zone)}
@@ -58,7 +58,7 @@ func (g *Google) Create(ctx context.Context, key string, e Event) (Event, error)
 		made, err = svc.Events.Get(g.cfg.CalendarID, id).Context(ctx).Do()
 	}
 	if err != nil {
-		return Event{}, withID(classify("create", err), id)
+		return Event{}, withID(g.fail("create", err), id)
 	}
 	return g.result(made), nil
 }
@@ -76,7 +76,7 @@ func (g *Google) reserve(ctx context.Context, key, op, eventID string) (existed 
 	tag, err := g.pool.Exec(ctx, `INSERT INTO calendar_keys (key, op, event_id, calendar, result) VALUES ($1, $2, $3, $4, '{}') ON CONFLICT DO NOTHING`,
 		key, op, eventID, g.calLabel())
 	if err != nil {
-		return false, classify(op, err)
+		return false, g.fail(op, err)
 	}
 	return tag.RowsAffected() == 0, nil
 }
@@ -92,7 +92,7 @@ func (g *Google) lookup(ctx context.Context, key string) (op, eventID string, ok
 		return "", "", false, nil
 	}
 	if err != nil {
-		return "", "", false, classify("applied", err)
+		return "", "", false, g.fail("applied", err)
 	}
 	return op, eventID, true, nil
 }
@@ -101,14 +101,14 @@ func (g *Google) lookup(ctx context.Context, key string) (op, eventID string, ok
 func (g *Google) fetch(ctx context.Context, op, id string) (*gcal.Event, error) {
 	svc, err := g.service(ctx)
 	if err != nil {
-		return nil, classify(op, err)
+		return nil, g.fail(op, err)
 	}
 	it, err := svc.Events.Get(g.cfg.CalendarID, id).Context(ctx).Do()
 	if status(err) == http.StatusBadRequest {
 		return nil, NotFoundError{ID: id}
 	}
 	if err != nil {
-		return nil, withID(classify(op, err), id)
+		return nil, withID(g.fail(op, err), id)
 	}
 	return it, nil
 }
@@ -214,7 +214,7 @@ func (g *Google) Move(ctx context.Context, key, id, version string, start, end t
 		got, err = call.Do()
 	}
 	if err != nil {
-		e, ok, err := g.settleFailure(ctx, key, existed, withID(classify("move", err), id))
+		e, ok, err := g.settleFailure(ctx, key, existed, withID(g.fail("move", err), id))
 		if ok {
 			return e, nil
 		}
@@ -253,7 +253,7 @@ func (g *Google) Cancel(ctx context.Context, key, id, version string) error {
 		return nil
 	}
 	if err != nil {
-		_, ok, err := g.settleFailure(ctx, key, existed, withID(classify("cancel", err), id))
+		_, ok, err := g.settleFailure(ctx, key, existed, withID(g.fail("cancel", err), id))
 		if ok {
 			return nil
 		}

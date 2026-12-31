@@ -1,0 +1,22 @@
+{
+  "name": "long-thread",
+  "now": "2027-03-12T15:00:00Z", "zone": "America/New_York",
+  "turns": [
+    {"say": "Book Sync on Monday at 10am for 30 minutes", "decide": "approve"},
+    {"say": "What is on Monday?"},
+    {"say": "Move it to 11am", "decide": "approve"}
+  ],
+  "script": [
+    {"tools": [{"name": "resolve_time", "input": {"expression": "monday at 10am"}}]},
+    {"tools": [{"name": "propose_change", "input": {"action": "create", "title": "Sync", "start": "2027-03-15T14:00:00Z", "duration_minutes": 30, "zone": "America/New_York"}}]},
+    {"text": "Booked."},
+    {"tools": [{"name": "resolve_time", "input": {"expression": "monday"}}]},
+    {"tools": [{"name": "list_events", "input": {"start": "2027-03-15T04:00:00Z", "end": "2027-03-16T04:00:00Z", "zone": "America/New_York"}}]},
+    {"text": "Only Sync at 10am."},
+    {"tools": [{"name": "resolve_time", "input": {"expression": "monday at 11am"}}]},
+    {"tools": [{"name": "propose_change", "input": {"action": "move", "event_id": "evt-1", "start": "2027-03-15T15:00:00Z", "zone": "America/New_York"}}]},
+    {"text": "Moved."}
+  ],
+  "outcome": {"events": [{"title": "Sync", "start": "2027-03-15T15:00:00Z", "minutes": 30}], "approved": 2, "writes": 2},
+  "strict": {"tools": ["resolve_time", "propose_change", "resolve_time", "list_events", "resolve_time", "propose_change"]}
+}

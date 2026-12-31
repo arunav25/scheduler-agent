@@ -68,7 +68,7 @@ func toDraft(a db.Approval) Draft {
 	return d
 }
 
-// canonicalDetails is the one canonical form of draft details; later changes
+// canonicalDetails is the one canonical form of draft details; other code
 // must reuse it. Details must be a JSON object. The form has sorted keys, no
 // insignificant whitespace, numbers kept as written, and no HTML escaping.
 // The top-level strings "start" and "end" are RFC 3339 instants and are

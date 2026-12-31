@@ -1,0 +1,13 @@
+{
+  "name": "no-availability",
+  "now": "2027-03-12T15:00:00Z", "zone": "America/New_York",
+  "seed": [{"title": "Offsite", "start": "2027-03-15T13:00:00Z", "end": "2027-03-15T21:00:00Z"}],
+  "turns": [{"say": "Find 30 minutes on Monday"}],
+  "script": [
+    {"tools": [{"name": "resolve_time", "input": {"expression": "monday"}}]},
+    {"tools": [{"name": "find_slots", "input": {"duration_minutes": 30, "start": "2027-03-15T04:00:00Z", "end": "2027-03-16T04:00:00Z", "zone": "America/New_York"}}]},
+    {"text": "Monday is full."}
+  ],
+  "outcome": {"events": [{"title": "Offsite", "start": "2027-03-15T13:00:00Z", "minutes": 480}], "approved": 0, "writes": 0},
+  "strict": {"tools": ["resolve_time", "find_slots"], "saw": ["\"slots\":[]"]}
+}

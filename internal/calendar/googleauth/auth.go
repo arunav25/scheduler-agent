@@ -108,7 +108,7 @@ func Login(ctx context.Context, c Config, out io.Writer) error {
 			http.Error(w, "Sign-in failed. Return to the terminal.", http.StatusBadRequest)
 			return
 		}
-		fmt.Fprintln(w, "Signed in. You can close this tab.")
+		fmt.Fprintln(w, "Received. Return to the terminal to see the result.")
 	})
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
