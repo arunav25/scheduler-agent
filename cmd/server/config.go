@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/arunav25/scheduler-agent/internal/agent"
+	"github.com/arunav25/scheduler-agent/internal/llm"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -18,9 +19,12 @@ type Config struct {
 	Port        int
 	DatabaseURL string
 	Fakes       bool
-	Zone        string // IANA name, default UTC
-	WorkHours   string // HH:MM-HH:MM
-	WorkDays    string // for example mon-fri
+	// The key is a secret; Config has no String method, so it is never logged.
+	AnthropicKey   string // set only when Fakes is false
+	AnthropicModel string // set only when Fakes is false
+	Zone           string // IANA name, default UTC
+	WorkHours      string // HH:MM-HH:MM
+	WorkDays       string // for example mon-fri
 
 	APIToken     string // bearer token; empty means no authentication (loopback only)
 	AllowedHosts string // extra Host names, comma-separated
@@ -73,11 +77,11 @@ func loadConfig(getenv func(string) string) (Config, error) {
 		return Config{}, errors.New("DATABASE_URL is invalid") // parse error dropped: it can contain the URL
 	}
 	switch getenv("SCHEDULER_FAKES") {
-	case "":
+	case "", "0":
 	case "1":
-		cfg.Fakes = true
+		cfg.Fakes = true // the key is ignored
 	default:
-		return Config{}, errors.New("SCHEDULER_FAKES must be 1 or unset")
+		return Config{}, errors.New("SCHEDULER_FAKES must be 1, 0 or unset")
 	}
 	if z := getenv("SCHEDULER_TIMEZONE"); z != "" {
 		if _, err := agent.LoadZone(z); err != nil {
@@ -96,6 +100,14 @@ func loadConfig(getenv func(string) string) (Config, error) {
 			return Config{}, errors.New("SCHEDULER_WORK_DAYS must look like mon-fri or mon,wed")
 		}
 		cfg.WorkDays = d
+	}
+	if !cfg.Fakes {
+		if cfg.AnthropicKey = strings.TrimSpace(getenv("ANTHROPIC_API_KEY")); cfg.AnthropicKey == "" {
+			return Config{}, errors.New("ANTHROPIC_API_KEY is required. Set it, or set SCHEDULER_FAKES=1 for the demo model.")
+		}
+		if cfg.AnthropicModel = strings.TrimSpace(getenv("ANTHROPIC_MODEL")); cfg.AnthropicModel == "" {
+			cfg.AnthropicModel = llm.DefaultModel
+		}
 	}
 	return cfg, nil
 }

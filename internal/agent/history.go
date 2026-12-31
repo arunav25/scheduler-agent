@@ -10,9 +10,11 @@ import (
 	"github.com/arunav25/scheduler-agent/internal/when"
 )
 
-// maxHistoryBytes bounds the saved payload sent to the model. Whole runs are
-// dropped, oldest first. The current run is always kept.
-const maxHistoryBytes = 100 << 10
+// maxHistoryBytes bounds the earlier runs sent to the model, counted as the
+// text sent, without opaque provider data. Whole runs are dropped, oldest
+// first. The current run is always kept whole. Earlier runs cannot change once
+// a later run exists, so each request of a run starts with the bytes of the last.
+const maxHistoryBytes = 40 << 10
 
 type indexedCall struct {
 	index int // position in the reply, for the per-reply cap
@@ -74,8 +76,10 @@ const notRun = `{"error":{"code":"not_run","message":"This call did not run beca
 // buildMessages turns saved steps into the model's messages. A tool result is
 // placed right after the reply that asked for it. A call without a result,
 // which only a stopped run can leave, gets a not_run result, so no call is
-// ever left unanswered.
-func buildMessages(thread []store.Step) ([]llm.Message, error) {
+// ever left unanswered. Each user message starts with the time line of its run.
+// A reply keeps its provider data (Raw) only when it belongs to runID and was
+// made with the same replay key: reasoning is replayed within a run only.
+func buildMessages(thread []store.Step, runID string, loc *time.Location, key string) ([]llm.Message, error) {
 	var runs [][]store.Step
 	for _, st := range thread {
 		if n := len(runs); n > 0 && runs[n-1][0].RunID == st.RunID {
@@ -84,12 +88,17 @@ func buildMessages(thread []store.Step) ([]llm.Message, error) {
 			runs = append(runs, []store.Step{st})
 		}
 	}
-	first, size := len(runs), 0
+	cur := len(runs) // runs[cur:] is the current run, or empty
+	if cur > 0 && runs[cur-1][0].RunID == runID {
+		cur--
+	}
+	first, size := cur, 0
 	for first > 0 {
-		for _, st := range runs[first-1] {
-			size += len(st.Payload)
+		n, err := runSize(runs[first-1])
+		if err != nil {
+			return nil, err
 		}
-		if size > maxHistoryBytes && first < len(runs) {
+		if size += n; size > maxHistoryBytes {
 			break
 		}
 		first--
@@ -115,13 +124,17 @@ func buildMessages(thread []store.Step) ([]llm.Message, error) {
 				if err := json.Unmarshal(st.Payload, &p); err != nil {
 					return nil, fmt.Errorf("agent: step %d of run %s: %w", st.Seq, st.RunID, err)
 				}
-				msgs = append(msgs, llm.Message{Role: llm.User, Text: p.Text})
+				msgs = append(msgs, llm.Message{Role: llm.User, Text: timeLine(st.CreatedAt, loc) + "\n" + p.Text})
 			case store.StepModelReply:
 				var p replyPayload
 				if err := json.Unmarshal(st.Payload, &p); err != nil {
 					return nil, fmt.Errorf("agent: step %d of run %s: %w", st.Seq, st.RunID, err)
 				}
-				msgs = append(msgs, llm.Message{Role: llm.Assistant, Text: p.Text, ToolCalls: p.ToolCalls})
+				m := llm.Message{Role: llm.Assistant, Text: p.Text, ToolCalls: p.ToolCalls}
+				if st.RunID == runID && p.Key == key {
+					m.Raw = p.Raw
+				}
+				msgs = append(msgs, m)
 				for _, c := range p.ToolCalls {
 					content, ok := results[c.ID]
 					if !ok {
@@ -133,6 +146,26 @@ func buildMessages(thread []store.Step) ([]llm.Message, error) {
 		}
 	}
 	return msgs, nil
+}
+
+// runSize counts the text of a run that buildMessages would send.
+func runSize(run []store.Step) (int, error) {
+	n := 0
+	for _, st := range run {
+		var p struct {
+			Text      string         `json:"text"`
+			Content   string         `json:"content"`
+			ToolCalls []llm.ToolCall `json:"tool_calls"`
+		}
+		if err := json.Unmarshal(st.Payload, &p); err != nil {
+			return 0, fmt.Errorf("agent: step %d of run %s: %w", st.Seq, st.RunID, err)
+		}
+		n += len(p.Text) + len(p.Content)
+		for _, c := range p.ToolCalls {
+			n += len(c.Name) + len(c.Input)
+		}
+	}
+	return n, nil
 }
 
 type rng struct {

@@ -38,6 +38,9 @@ type gateModel struct {
 	fail atomic.Bool
 }
 
+// Name reports the demo model.
+func (g *gateModel) Name() string { return "demo" }
+
 func (g *gateModel) Complete(ctx context.Context, r llm.Request) (llm.Response, error) {
 	if g.gate != nil {
 		select {

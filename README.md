@@ -6,7 +6,8 @@ The model decides what to do. Code decides what is true.
 
 The server offers an HTTP API with live progress (server-sent events), and
 `agent` is a terminal client of it. With `SCHEDULER_FAKES=1` a small demo model
-stands in for a real one. There is no real model yet.
+stands in for a real one. With a key and `SCHEDULER_FAKES=0` the same loop calls
+Claude (see "Use the real model").
 
 ## Run
 
@@ -37,6 +38,31 @@ To run without Docker, start Postgres and run:
 ```
 DATABASE_URL='postgres://user:pass@localhost:5432/dbname' go run ./cmd/server
 ```
+
+## Use the real model
+
+By default Docker runs the demo model. To call Claude instead, edit `.env` only:
+
+1. `cp .env.example .env`
+2. In `.env`, set `ANTHROPIC_API_KEY=` to your key and `SCHEDULER_FAKES=0`.
+3. `make up` (or `docker compose up --build -d --wait`).
+4. `make chat`. The first lines show `Model: claude-opus-5-6`.
+
+To go back to the demo model, set `SCHEDULER_FAKES=1` in `.env` and run `make up`.
+Compose passes the key to the container at run time only. It never enters the
+image. `.env` is ignored by git. Do not run `docker compose config`: it prints the
+key.
+
+With the real model, your messages, event titles and attendee names go to
+Anthropic, and each call costs money. The default model `claude-opus-5-6` needs
+an Anthropic account with 30-day data retention. Set `ANTHROPIC_MODEL` in `.env`
+to use another model. If the key, the model name or the account credit is wrong,
+the run ends with a short message that says which setting to check.
+
+The tests use only the demo model and a local test server. The live path has not been run
+yet, so try it once with your own key. A run that was in progress before an
+update loses its saved reasoning and replays without it. In a run that waits a long
+time for approval, "now" is the time the run started.
 
 ## Try it
 
@@ -106,7 +132,7 @@ Errors look like `{"error":{"code":"...","message":"..."}}`.
 | 413 | `body_too_large` (over 64 KiB) |
 | 415 | `unsupported_media_type` |
 | 421 | `bad_host` (Host is not localhost, 127.0.0.1, ::1 or in `ALLOWED_HOSTS`) |
-| 503 | `busy` (run or stream cap), `no_model` (no `SCHEDULER_FAKES`), `not_ready` |
+| 503 | `busy` (run or stream cap), `no_model` (no model configured), `not_ready` |
 
 An approval covers one exact draft. If a newer message replaced the draft, approving
 it returns 409 `draft_superseded`.
@@ -116,7 +142,7 @@ it returns 409 `draft_superseded`.
 `agent` is a client of the server. It needs `SCHEDULER_URL` (default
 `http://127.0.0.1:8080`) and `API_TOKEN`. It prints the thread id, shows the draft
 summary, and asks `yes` or `no`. Only `yes` approves. Enter alone asks again, and
-`no` may give a reason. It prints the time zone the server uses. Ctrl-C ends it at
+`no` may give a reason. It prints the model and the time zone the server uses. Ctrl-C ends it at
 once, even at a prompt; a waiting draft stays pending, and it prints how to continue
 the thread. At the end of input the draft stays pending too. When an approved change
 is not confirmed by the calendar yet, it says so and returns to the prompt.
@@ -153,7 +179,9 @@ was interrupted, at start and then about every minute.
 | `MAX_STREAMS` | `16` | Open event streams |
 | `PORT` | `8080` | Listen port, 1-65535 |
 | `DATABASE_URL` | none, required | Postgres connection URL |
-| `SCHEDULER_FAKES` | unset | `1` selects the scripted model. The calendar is always local, in Postgres |
+| `SCHEDULER_FAKES` | unset | `1` selects the demo model and ignores the key. `0` or unset calls the real model. The calendar is always local, in Postgres |
+| `ANTHROPIC_API_KEY` | none | Required unless `SCHEDULER_FAKES=1`. Never logged |
+| `ANTHROPIC_MODEL` | `claude-opus-5-6` | Model id |
 | `SCHEDULER_TIMEZONE` | `UTC` | IANA zone of the user. The agent prompt uses it. Unset logs one warning |
 | `SCHEDULER_WORK_HOURS` | `09:00-17:00` | Default hours for `find_slots`. The model may widen them |
 | `SCHEDULER_WORK_DAYS` | `mon-fri` | Default days for `find_slots`. The model may widen them |
@@ -209,9 +237,18 @@ tools are `resolve_time`, `find_slots` and `list_events`, all read-only.
 `find_slots` and `list_events` accept only a range that `resolve_time` returned
 earlier in the thread. Event text reaches the model only inside
 `<untrusted>` tags, cut to a fixed length. Each model reply and each tool
-result is saved as a run step. A run stops after 12 model calls or 60,000
-tokens, and `Resume` continues an interrupted run without repeating a saved
+result is saved as a run step. A run stops after 12 model calls or 200,000
+tokens (cached input counts), and `Resume` continues an interrupted run without repeating a saved
 step.
+
+The real model answers with a reasoning block that the loop saves with the reply
+and sends back unchanged within the same run, never to the user and never in a
+log. Later runs get text and tool calls only. The system prompt is constant and
+each user message starts with the time the run began, so a request is the previous
+one plus new messages. A reply that is cut off, refused, empty or ends in an
+unknown way stops the run with its own text, and no tool runs. Retries on rate
+limits, overload and network errors are the SDK's own: 2, with backoff, inside the
+120 s call timeout.
 
 The loop saves every fixed text, such as a limit or a failure, as an assistant
 message, so a client can read it after the call has ended. For an exact time,

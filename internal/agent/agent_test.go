@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -158,7 +160,7 @@ func TestScriptedConversation(t *testing.T) {
 		_ = json.Unmarshal(s.Payload, &p)
 		switch s.Kind {
 		case store.StepUserMessage:
-			want = append(want, "user:"+p.Text+":0")
+			want = append(want, "user:"+timeLine(s.CreatedAt, e.a.loc)+"\n"+p.Text+":0")
 		case store.StepModelReply:
 			want = append(want, fmt.Sprintf("assistant:%s:%d", p.Text, len(p.ToolCalls)))
 		case store.StepToolResult:
@@ -379,7 +381,9 @@ func TestUnusableReplyEndsRun(t *testing.T) {
 	cut := call(1, tc("c1", "resolve_time", `{"expression":"tomorrow"}`))
 	cut.Resp.Stop = llm.StopMaxTokens
 	empty := llm.Reply{Resp: llm.Response{Message: llm.Message{Role: llm.Assistant}, Stop: llm.StopEndTurn}}
-	for name, r := range map[string]llm.Reply{"cut off": cut, "empty": empty} {
+	refused := say("")
+	refused.Resp.Stop = llm.StopRefusal
+	for name, r := range map[string]llm.Reply{"cut off": cut, "empty": empty, "refusal": refused} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t, Limits{}, nil, r)
 			ctx := context.Background()
@@ -399,7 +403,7 @@ func TestUnusableReplyEndsRun(t *testing.T) {
 }
 
 func TestHistoryTrimKeepsCallsWithResults(t *testing.T) {
-	big := strings.Repeat("x", maxHistoryBytes)
+	big := strings.Repeat("x", maxHistoryBytes+1)
 	step := func(run string, seq int32, kind store.StepKind, payload string) store.Step {
 		return store.Step{RunID: run, Seq: seq, Kind: kind, Payload: json.RawMessage(payload)}
 	}
@@ -409,11 +413,11 @@ func TestHistoryTrimKeepsCallsWithResults(t *testing.T) {
 		step("new", 2, store.StepModelReply, `{"tool_calls":[{"id":"c1","name":"list_events","input":{}}]}`),
 		step("new", 3, store.StepToolResult, `{"call_id":"c1","name":"list_events","content":"[]"}`),
 	}
-	msgs, err := buildMessages(thread)
+	msgs, err := buildMessages(thread, "new", time.UTC, "k")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(msgs) != 3 || msgs[0].Text != "hi" || msgs[1].ToolCalls[0].ID != "c1" || msgs[2].ToolCallID != "c1" || msgs[2].Text != "[]" {
+	if len(msgs) != 3 || !strings.HasSuffix(msgs[0].Text, "\nhi") || msgs[1].ToolCalls[0].ID != "c1" || msgs[2].ToolCallID != "c1" || msgs[2].Text != "[]" {
 		t.Errorf("got %+v: the old run is not dropped whole, or a call lost its result", msgs)
 	}
 }
@@ -457,6 +461,138 @@ func TestFindSlotsExactTime(t *testing.T) {
 				}
 			case res.Exact == nil || fmt.Sprint(res.Exact.Free) != c.free:
 				t.Fatalf("got %s, want free=%s", results[len(results)-1], c.free)
+			}
+		})
+	}
+}
+
+func TestReasoningReplaysWithinRunOnly(t *testing.T) {
+	raw := json.RawMessage(`[{"type":"thinking","thinking":"hm","signature":"sig","x":1}]`)
+	withRaw := func(r llm.Reply) llm.Reply { r.Resp.Message.Raw = raw; return r }
+	e := newEnv(t, Limits{}, nil,
+		withRaw(call(1, tc("r1", "resolve_time", `{"expression":"tomorrow"}`))), withRaw(say("one")), say("two"))
+	ctx := context.Background()
+	for _, text := range []string{"first", "second"} {
+		if out, err := e.a.Run(ctx, e.thread, text); err != nil || out.Status != StatusDone {
+			t.Fatalf("run %q: %+v, %v", text, out, err)
+		}
+	}
+	reqs := e.model.Requests()
+	if len(reqs) != 3 {
+		t.Fatalf("%d requests, want 3", len(reqs))
+	}
+	// Within a run the request grows by appending: the last one starts with the bytes of the one before.
+	first, second := reqs[0].Messages, reqs[1].Messages
+	if !reflect.DeepEqual(second[:len(first)], first) || reqs[0].System != reqs[1].System {
+		t.Errorf("request 2 does not start with request 1:\n%+v\n%+v", first, second)
+	}
+	if string(second[1].Raw) != string(raw) {
+		t.Errorf("reasoning not replayed in its own run: %+v", second[1])
+	}
+	for _, m := range reqs[2].Messages {
+		if len(m.Raw) > 0 {
+			t.Errorf("reasoning replayed into a later run: %+v", m)
+		}
+	}
+}
+
+// A restarted run sends the same bytes as the run would have, keeps its
+// reasoning only while the model, prompt and tools are unchanged, and never
+// shows or logs that reasoning.
+func TestRestartKeepsPrefixAndReplayKey(t *testing.T) {
+	const marker = "SIGMARKER"
+	raw := json.RawMessage(`[{"type":"thinking","thinking":"hm","signature":"` + marker + `"}]`)
+	withRaw := func(r llm.Reply) llm.Reply { r.Resp.Message.Raw = raw; return r }
+	script := []llm.Reply{withRaw(call(1, tc("r1", "resolve_time", `{"expression":"tomorrow"}`))), withRaw(say("one"))}
+	ctx := context.Background()
+	ref := newEnv(t, Limits{}, nil, script...)
+	if _, err := ref.a.Run(ctx, ref.thread, "go"); err != nil {
+		t.Fatal(err)
+	}
+	steps, _ := ref.st.ThreadSteps(ctx, ref.thread)
+	want := ref.model.Requests()[1]
+
+	for _, c := range []struct{ name, zone string }{{"same setup", zoneNY}, {"other time zone", "Europe/Paris"}} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t, Limits{}, nil, script[1])
+			run, err := e.st.CreateRun(ctx, e.thread)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range steps[:3] { // user message, reply, tool result
+				if _, err := e.st.AppendStep(ctx, run.ID, s.Kind, s.Payload, store.RunRunning); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var logs strings.Builder
+			e.a = New(Agent{Model: e.model, Calendar: calendar.NewFake(), Clock: clock.NewFake(now), Store: e.st, Zone: c.zone,
+				Log: slog.New(slog.NewTextHandler(&logs, nil))})
+			if _, err := e.a.Resume(ctx, run); err != nil {
+				t.Fatal(err)
+			}
+			got := e.model.Requests()[0]
+			if c.zone == zoneNY {
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("restarted request differs:\n%+v\n%+v", got, want)
+				}
+			} else {
+				for _, m := range got.Messages {
+					if len(m.Raw) > 0 {
+						t.Errorf("reasoning replayed after the prompt changed: %+v", m)
+					}
+				}
+			}
+			after, _ := e.st.ThreadSteps(ctx, e.thread)
+			for _, s := range after {
+				if v, ok := ViewStep(s); ok {
+					if b, _ := json.Marshal(v); strings.Contains(string(b), marker) {
+						t.Errorf("reasoning is in the step view: %s", b)
+					}
+				}
+			}
+			if strings.Contains(logs.String(), marker) {
+				t.Error("reasoning is in the log")
+			}
+		})
+	}
+}
+
+// A saved refusal or unknown stop that carries tool calls runs no tool, also
+// after a restart. The next run still sends a valid request.
+func TestResumeOfUnusableSavedReply(t *testing.T) {
+	for _, stop := range []llm.StopReason{llm.StopRefusal} {
+		t.Run(string(stop), func(t *testing.T) {
+			ctx := context.Background()
+			e := newEnv(t, Limits{}, nil, say("fine"))
+			run, err := e.st.CreateRun(ctx, e.thread)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range []struct {
+				k store.StepKind
+				p string
+			}{
+				{store.StepUserMessage, `{"text":"go"}`},
+				{store.StepModelReply, `{"tool_calls":[{"id":"c1","name":"list_events","input":{}}],"stop":"` + string(stop) + `"}`},
+			} {
+				if _, err := e.st.AppendStep(ctx, run.ID, s.k, json.RawMessage(s.p), store.RunRunning); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out, err := e.a.Resume(ctx, run)
+			if err != nil || out.Status != StatusError || out.Answer == "" {
+				t.Fatalf("got %+v, %v", out, err)
+			}
+			steps, _ := e.st.ThreadSteps(ctx, e.thread)
+			if got := toolContent(t, steps); len(got) != 0 {
+				t.Errorf("a tool ran: %v", got)
+			}
+			if _, err := e.a.Run(ctx, e.thread, "again"); err != nil {
+				t.Fatal(err)
+			}
+			msgs := e.model.Requests()[0].Messages
+			if len(msgs) != 4 || msgs[2].ToolCallID != "c1" || !strings.Contains(msgs[2].Text, "not_run") || msgs[3].Role != llm.User {
+				t.Errorf("next request: %+v", msgs)
 			}
 		})
 	}

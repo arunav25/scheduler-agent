@@ -64,3 +64,6 @@ func copyRequest(r Request) Request {
 	}
 	return r
 }
+
+// Name returns "scripted".
+func (*Scripted) Name() string { return "scripted" }

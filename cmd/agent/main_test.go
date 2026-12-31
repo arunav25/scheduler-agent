@@ -38,7 +38,7 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "POST /threads":
 		s.created.Store(true)
 		w.WriteHeader(201)
-		io.WriteString(w, `{"id":"t1"}`)
+		io.WriteString(w, `{"id":"t1","model":"demo"}`)
 	case "GET /threads/t1":
 		io.WriteString(w, `{"id":"t1","messages":[{"id":7,"kind":"user","text":"earlier"}],"state":{"status":"idle"}}`)
 	case "POST /threads/t1/messages":
@@ -108,7 +108,7 @@ func TestCreateWithApproval(t *testing.T) {
 	if s.approvals.Load() != 1 {
 		t.Fatalf("approvals = %d, want 1\n%s", s.approvals.Load(), out)
 	}
-	if !strings.Contains(out, "Done: created") || !strings.Contains(out, "demo model") {
+	if !strings.Contains(out, "Done: created") || !strings.Contains(out, "Model: demo") {
 		t.Fatalf("output:\n%s", out)
 	}
 	if strings.Count(out, "Approve this change?") != 3 {
