@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/arunav25/scheduler-agent/internal/calendar"
@@ -25,6 +26,10 @@ var failMessages = map[string]string{
 	"event_gone":     "The event no longer exists.",
 	"in_the_past":    "The start time has passed.",
 	"calendar_error": "The calendar refused the change.",
+
+	"wrong_calendar": "The calendar setting changed after the draft was made.",
+	"not_changeable": "This event cannot be changed here.",
+	"guest_unknown":  "A guest's availability can no longer be read.",
 }
 
 // commitResult is a settled draft.
@@ -88,12 +93,17 @@ func (a *Agent) Recover(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("agent: recover: %w", err)
 	}
+	// One failing draft must not block the others.
+	var errs []error
 	for _, d := range drafts {
 		if err := a.recoverOne(ctx, d); err != nil {
-			return err
+			errs = append(errs, err)
+			if ctx.Err() != nil {
+				break
+			}
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (a *Agent) recoverOne(ctx context.Context, d store.Draft) error {
@@ -125,6 +135,7 @@ func (a *Agent) commit(ctx context.Context, d store.Draft) (*commitResult, error
 	if err := json.Unmarshal(d.Details, &x); err != nil {
 		return a.settle(ctx, d, commitResult{status: store.ApprovalFailed, code: "calendar_error"})
 	}
+	var last error
 	for try := 0; try < a.Limits.CommitAttempts; try++ {
 		if try > 0 {
 			if err := a.Sleep(ctx, time.Duration(try)*time.Second); err != nil {
@@ -140,9 +151,10 @@ func (a *Agent) commit(ctx context.Context, d store.Draft) (*commitResult, error
 		if err == nil {
 			return a.settle(ctx, d, res)
 		}
+		last = err
 		a.Log.Info("commit not confirmed", "run", d.RunID, "draft", d.ID, "try", try+1)
 	}
-	a.unconfirmed.Store(d.RunID, true)
+	a.unconfirmed.Store(d.RunID, errors.Is(last, calendar.ErrNotSignedIn)) // the value: the sign-in has to be redone
 	return nil, nil
 }
 
@@ -163,6 +175,13 @@ func failed(code string) commitResult { return commitResult{status: store.Approv
 // calendar answers definitely is a result.
 func (a *Agent) commitOnce(ctx context.Context, d store.Draft, x details) (commitResult, error) {
 	key := d.IdempotencyKey
+	label := x.Calendar
+	if label == "" {
+		label = calendar.LocalName
+	}
+	if label != a.Calendar.Name() {
+		return failed("wrong_calendar"), nil // a draft belongs to one calendar; nothing is written
+	}
 	if ev, ok, err := a.Calendar.Applied(ctx, key); err != nil {
 		return commitResult{}, err
 	} else if ok {
@@ -178,11 +197,13 @@ func (a *Agent) commitOnce(ctx context.Context, d store.Draft, x details) (commi
 		var nf calendar.NotFoundError
 		switch {
 		case errors.As(err, &nf):
-			return failed("event_gone"), nil
+			return a.failOrApplied(ctx, key, d, "event_gone")
 		case err != nil:
 			return commitResult{}, err
+		case ev.Refusal != "":
+			return failed("not_changeable"), nil
 		case ev.Version != x.Version:
-			return failed("event_changed"), nil
+			return a.failOrApplied(ctx, key, d, "event_changed")
 		}
 	}
 	if d.Action != store.ActionCancel {
@@ -190,8 +211,15 @@ func (a *Agent) commitOnce(ctx context.Context, d store.Draft, x details) (commi
 		if err != nil {
 			return commitResult{}, err
 		}
-		if busyBesides(fb, x.EventID) {
+		oldStart, _ := time.Parse(time.RFC3339, x.OldStart)
+		oldEnd, _ := time.Parse(time.RFC3339, x.OldEnd)
+		if busyBesides(fb, x.EventID, oldStart, oldEnd) {
 			return failed("slot_taken"), nil
+		}
+		for _, u := range fb.Unknown {
+			if !slices.Contains(x.Unread, u.Attendee) {
+				return failed("guest_unknown"), nil // readable when approved, not now
+			}
 		}
 	}
 
@@ -209,17 +237,37 @@ func (a *Agent) commitOnce(ctx context.Context, d store.Draft, x details) (commi
 	var conflict calendar.ConflictError
 	var nf calendar.NotFoundError
 	var inv calendar.InvalidError
+	var refused calendar.RefusedError
 	switch {
 	case err == nil:
 		return commitResult{status: store.ApprovalCommitted, eventID: ev.ID}, nil
+	case errors.As(err, &refused):
+		return failed("not_changeable"), nil
 	case errors.As(err, &conflict):
-		return failed("event_changed"), nil
+		return a.failOrApplied(ctx, key, d, "event_changed")
 	case errors.As(err, &nf):
-		return failed("event_gone"), nil
+		return a.failOrApplied(ctx, key, d, "event_gone")
 	case errors.As(err, &inv):
 		return failed("calendar_error"), nil
 	}
 	return commitResult{}, err
+}
+
+// failOrApplied settles a move or cancel as failed with code. A try that timed
+// out may have been applied by Google after this try's first key check, and
+// then the change looks like someone else's. So the key is checked once more,
+// and an applied write is a success.
+func (a *Agent) failOrApplied(ctx context.Context, key string, d store.Draft, code string) (commitResult, error) {
+	if d.Action != store.ActionCreate {
+		ev, ok, err := a.Calendar.Applied(ctx, key)
+		if err != nil {
+			return commitResult{}, err
+		}
+		if ok {
+			return commitResult{status: store.ApprovalCommitted, eventID: ev.ID}, nil
+		}
+	}
+	return failed(code), nil
 }
 
 // sleep waits for d or until ctx ends.

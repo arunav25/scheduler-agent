@@ -36,6 +36,10 @@ func TestLoadConfig(t *testing.T) {
 		{"bad port", map[string]string{"DATABASE_URL": dbURL, "PORT": "70000"}, "PORT must be 1-65535", Config{}},
 		{"public host without token", map[string]string{"DATABASE_URL": dbURL, "HOST": "0.0.0.0", "API_TOKEN": "  "}, "API_TOKEN is required when HOST is not a loopback address", Config{}},
 		{"small pool", map[string]string{"DATABASE_URL": dbURL, "MAX_RUNS": "10"}, "DB_MAX_CONNS must be at least 2*MAX_RUNS+2", Config{}},
+		{"google", map[string]string{"DATABASE_URL": dbURL, "SCHEDULER_FAKES": "1", "CALENDAR": "google", "GOOGLE_CALENDAR_ID": "test@group", "GOOGLE_SEND_UPDATES": "all", "GOOGLE_TOKEN_FILE": "/t.json"}, "",
+			Config{Host: "127.0.0.1", Port: 8080, DatabaseURL: dbURL, Fakes: true, Zone: "UTC", WorkHours: "09:00-17:00", WorkDays: "mon-fri", DBMaxConns: 20, MaxRuns: 8, MaxStreams: 16,
+				Calendar: "google", GoogleCalendar: "test@group", GoogleUpdates: "all", GoogleTokenFile: "/t.json"}},
+		{"bad calendar", map[string]string{"DATABASE_URL": dbURL, "CALENDAR": "outlook"}, "CALENDAR must be local or google", Config{}},
 		{"bad fakes", map[string]string{"DATABASE_URL": dbURL, "SCHEDULER_FAKES": "true"}, "SCHEDULER_FAKES must be 1, 0 or unset", Config{}},
 	}
 	for _, tc := range tests {
@@ -50,8 +54,18 @@ func TestLoadConfig(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || got != tc.want {
-				t.Fatalf("got %+v, %v; want %+v", got, err, tc.want)
+			want := tc.want
+			for _, d := range []struct {
+				dst *string
+				v   string
+			}{{&want.Calendar, "local"}, {&want.GoogleCalendar, "primary"}, {&want.GoogleUpdates, "none"},
+				{&want.GoogleCredsFile, "google/credentials.json"}, {&want.GoogleTokenFile, "google/token.json"}} {
+				if *d.dst == "" {
+					*d.dst = d.v
+				}
+			}
+			if err != nil || got != want {
+				t.Fatalf("got %+v, %v; want %+v", got, err, want)
 			}
 		})
 	}

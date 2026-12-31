@@ -56,6 +56,9 @@ func NewFake(opts ...FakeOption) *Fake {
 	return f
 }
 
+// Name labels the calendar in drafts.
+func (f *Fake) Name() string { return LocalName }
+
 // SetUnavailable makes every call fail with UnavailableError while down is true.
 func (f *Fake) SetUnavailable(down bool) {
 	f.mu.Lock()

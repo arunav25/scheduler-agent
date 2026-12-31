@@ -21,6 +21,7 @@ type State struct {
 	Draft  *Proposal `json:"draft,omitempty"`
 	RunID  string    `json:"run_id,omitempty"`
 	Last   *Last     `json:"last,omitempty"` // idle only
+	Hint   string    `json:"hint,omitempty"` // not_confirmed only: what the user can do
 }
 
 // Last is how the newest finished run ended.
@@ -77,9 +78,12 @@ func (a *Agent) activeState(ctx context.Context, run store.Run) (State, error) {
 	case d.Status == store.ApprovalPending:
 		st.Status, st.Draft = "waiting_approval", a.proposal(d)
 	default:
-		if _, bad := a.unconfirmed.Load(run.ID); bad {
+		if signIn, bad := a.unconfirmed.Load(run.ID); bad {
 			st.Status = "not_confirmed"
 			st.Draft = a.proposal(d)
+			if signIn == true {
+				st.Hint = "Run make google-login."
+			}
 		}
 	}
 	return st, nil

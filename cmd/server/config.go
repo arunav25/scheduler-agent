@@ -26,6 +26,14 @@ type Config struct {
 	WorkHours      string // HH:MM-HH:MM
 	WorkDays       string // for example mon-fri
 
+	// Calendar is "local" (Postgres, the default) or "google". The Google
+	// fields are used only for "google". The files hold secrets: never log them.
+	Calendar        string
+	GoogleCalendar  string // calendar id, default primary
+	GoogleCredsFile string
+	GoogleTokenFile string
+	GoogleUpdates   string // none or all
+
 	APIToken     string // bearer token; empty means no authentication (loopback only)
 	AllowedHosts string // extra Host names, comma-separated
 	DBMaxConns   int
@@ -48,6 +56,31 @@ func loadConfig(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 		cfg.Port = n
+	}
+	cfg.Calendar, cfg.GoogleCalendar, cfg.GoogleUpdates = "local", "primary", "none"
+	cfg.GoogleCredsFile, cfg.GoogleTokenFile = "google/credentials.json", "google/token.json"
+	switch c := getenv("CALENDAR"); c {
+	case "", "local":
+	case "google":
+		cfg.Calendar = c
+	default:
+		return Config{}, errors.New("CALENDAR must be local or google")
+	}
+	if v := strings.TrimSpace(getenv("GOOGLE_CALENDAR_ID")); v != "" {
+		cfg.GoogleCalendar = v
+	}
+	if v := getenv("GOOGLE_CREDENTIALS_FILE"); v != "" {
+		cfg.GoogleCredsFile = v
+	}
+	if v := getenv("GOOGLE_TOKEN_FILE"); v != "" {
+		cfg.GoogleTokenFile = v
+	}
+	switch u := getenv("GOOGLE_SEND_UPDATES"); u {
+	case "", "none":
+	case "all":
+		cfg.GoogleUpdates = u
+	default:
+		return Config{}, errors.New("GOOGLE_SEND_UPDATES must be none or all")
 	}
 	cfg.APIToken = strings.TrimSpace(getenv("API_TOKEN"))
 	cfg.AllowedHosts = getenv("ALLOWED_HOSTS")

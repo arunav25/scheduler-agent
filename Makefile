@@ -10,9 +10,15 @@ export PORT
 SCHEDULER_TIMEZONE ?= $(or $(call dotenv,SCHEDULER_TIMEZONE),$(shell readlink /etc/localtime 2>/dev/null | sed -n 's|.*zoneinfo/||p'))
 export SCHEDULER_TIMEZONE
 
+# The server runs as your user, so it can read and replace the token in ./google.
+RUN_AS ?= $(shell id -u):$(shell id -g)
+export RUN_AS
+# The host port for the Google sign-in redirect. It is published on 127.0.0.1 only.
+GOOGLE_PORT := 8085
+
 CHECK := docker run --rm -v "$(CURDIR)":/src:ro -v scheduler-agent-go-cache:/cache scheduler-agent-check
 
-.PHONY: help up down logs ps health chat test check check-image generate
+.PHONY: google-login help up down logs ps health chat test check check-image generate
 
 SQLC_VERSION := v1.30.0
 
@@ -22,6 +28,11 @@ help: ## List the commands
 up: ## Build and start the app in Docker
 	docker compose up --build -d --wait
 	@echo "Running at http://127.0.0.1:$(PORT)"
+
+google-login: ## Sign in to Google once (needs google/credentials.json), then restart with the new settings
+	docker compose build server
+	docker compose run --rm --no-deps -p 127.0.0.1:$(GOOGLE_PORT):$(GOOGLE_PORT) --entrypoint /agent server auth google -listen 0.0.0.0:$(GOOGLE_PORT)
+	$(MAKE) up
 
 down: ## Stop the app and keep its data
 	docker compose down

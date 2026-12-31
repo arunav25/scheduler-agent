@@ -280,7 +280,10 @@ func (env toolEnv) covers(t time.Time) bool {
 }
 
 // calendarFail hides the calendar error from the model.
-func calendarFail() *toolError {
+func calendarFail(err error) *toolError {
+	if errors.Is(err, calendar.ErrNotSignedIn) {
+		return fail("calendar_not_signed_in", "The calendar is not signed in. Ask the user to run make google-login.", "Tell the user to run make google-login, then try again.")
+	}
 	return fail("calendar_unavailable", "The calendar could not be read.", "Tell the user the calendar is not reachable now.")
 }
 
@@ -352,7 +355,7 @@ func (a *Agent) findSlots(ctx context.Context, env toolEnv, in json.RawMessage) 
 
 	fb, err := a.Calendar.FreeBusy(ctx, ids, rng)
 	if err != nil {
-		return nil, calendarFail()
+		return nil, calendarFail(err)
 	}
 	if s, e := rng.Start, rng.End; v.Start != "" && exactPoint(v.Start, v.End) {
 		return a.exactTime(env, fb, rng, loc, s, e)
@@ -408,7 +411,7 @@ func (a *Agent) exactTime(env toolEnv, fb calendar.FreeBusy, rng when.Range, loc
 		return nil, fail("unresolved_range", "That time is not an unambiguous result of resolve_time.",
 			"Call resolve_time, ask the user to choose if it is ambiguous, and pass the chosen start.")
 	}
-	free := !busyBesides(fb, "")
+	free := !busyBesides(fb, "", time.Time{}, time.Time{})
 	reasons := []string{"No conflicts in the calendar."}
 	if !free {
 		reasons = []string{"Someone is busy at that time."}
@@ -438,7 +441,7 @@ func (a *Agent) listEvents(ctx context.Context, env toolEnv, in json.RawMessage)
 	}
 	evs, err := a.Calendar.ListEvents(ctx, rng)
 	if err != nil {
-		return nil, calendarFail()
+		return nil, calendarFail(err)
 	}
 	out := []string{}
 	size, truncated := 0, false
