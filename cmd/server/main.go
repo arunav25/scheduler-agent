@@ -54,6 +54,9 @@ func main() {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
+	if os.Getenv("SCHEDULER_TIMEZONE") == "" {
+		log.Warn("SCHEDULER_TIMEZONE is not set, using UTC")
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, cfg, log); err != nil {

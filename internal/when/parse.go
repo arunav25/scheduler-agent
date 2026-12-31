@@ -66,7 +66,7 @@ type timeCand struct {
 
 var (
 	isoRe    = regexp.MustCompile(`^(\d{4})-(\d{2})-(\d{2})$`)
-	isoDTRe  = regexp.MustCompile(`^(\d{4})-(\d{2})-(\d{2})t(\d{1,2}):(\d{2})(?::(\d{2}))?(z|[+-]\d{2}(?::?\d{2})?)?$`)
+	isoDTRe  = regexp.MustCompile(`^(\d{4})-(\d{2})-(\d{2})[t ](\d{1,2}):(\d{2})(?::(\d{2}))?(z|[+-]\d{2}(?::?\d{2})?)?$`)
 	slashRe  = regexp.MustCompile(`^(\d{1,2})/(\d{1,2})(?:/(\d{4}))?$`)
 	dayRe    = regexp.MustCompile(`^\d{1,2}$`)
 	yearRe   = regexp.MustCompile(`^\d{4}$`)
@@ -437,6 +437,17 @@ func parseTimeRange(l, r string) ([]timeCand, error) {
 				continue
 			}
 			out = append(out, timeCand{label: clock(a) + "-" + clock(b), start: a, end: b})
+		}
+	}
+	if len(out) == 0 && ls.suffix == "" && rs.suffix == "" {
+		// "9-5": no same-half pairing ends after it starts, so read it across
+		// the day, 09:00 to 17:00.
+		for _, a := range lm {
+			for _, b := range rm {
+				if a < b {
+					out = append(out, timeCand{label: clock(a) + "-" + clock(b), start: a, end: b})
+				}
+			}
 		}
 	}
 	if len(out) == 0 {

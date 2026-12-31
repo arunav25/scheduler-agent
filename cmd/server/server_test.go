@@ -26,9 +26,13 @@ func TestLoadConfig(t *testing.T) {
 		want    Config
 	}{
 		{"defaults", map[string]string{"DATABASE_URL": dbURL}, "",
-			Config{Host: "127.0.0.1", Port: 8080, DatabaseURL: dbURL}},
+			Config{Host: "127.0.0.1", Port: 8080, DatabaseURL: dbURL, Zone: "UTC", WorkHours: "09:00-17:00", WorkDays: "mon-fri"}},
 		{"all set", map[string]string{"DATABASE_URL": dbURL, "HOST": "0.0.0.0", "PORT": "9000", "SCHEDULER_FAKES": "1"}, "",
-			Config{Host: "0.0.0.0", Port: 9000, DatabaseURL: dbURL, Fakes: true}},
+			Config{Host: "0.0.0.0", Port: 9000, DatabaseURL: dbURL, Fakes: true, Zone: "UTC", WorkHours: "09:00-17:00", WorkDays: "mon-fri"}},
+		{"agent settings", map[string]string{"DATABASE_URL": dbURL, "SCHEDULER_TIMEZONE": "Europe/London", "SCHEDULER_WORK_HOURS": "08:30-18:00", "SCHEDULER_WORK_DAYS": "mon,wed-fri"}, "",
+			Config{Host: "127.0.0.1", Port: 8080, DatabaseURL: dbURL, Zone: "Europe/London", WorkHours: "08:30-18:00", WorkDays: "mon,wed-fri"}},
+		{"bad timezone", map[string]string{"DATABASE_URL": dbURL, "SCHEDULER_TIMEZONE": "Local"}, "SCHEDULER_TIMEZONE must be an IANA zone name", Config{}},
+		{"bad work hours", map[string]string{"DATABASE_URL": dbURL, "SCHEDULER_WORK_HOURS": "17:00-09:00"}, "SCHEDULER_WORK_HOURS must look like 09:00-17:00", Config{}},
 		{"missing database url", map[string]string{}, "DATABASE_URL is required", Config{}},
 		{"invalid database url", map[string]string{"DATABASE_URL": "postgres://u:" + secret + "@host:notaport/db"}, "DATABASE_URL is invalid", Config{}},
 		{"bad port", map[string]string{"DATABASE_URL": dbURL, "PORT": "70000"}, "PORT must be 1-65535", Config{}},

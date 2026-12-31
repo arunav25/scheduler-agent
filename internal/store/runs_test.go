@@ -409,3 +409,24 @@ func TestCanonicalDetailsAndHash(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateRunWithMessageIsAtomic(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	th, err := s.CreateThread(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := json.RawMessage(`{"text":"hi"}`)
+	run, st, err := s.CreateRunWithMessage(ctx, th, StepUserMessage, msg)
+	if err != nil || st.Seq != 1 || st.RunID != run.ID {
+		t.Fatalf("got %+v %+v, %v", run, st, err)
+	}
+	// A second run on the thread fails and leaves no step behind.
+	if _, _, err := s.CreateRunWithMessage(ctx, th, StepUserMessage, msg); !errors.Is(err, ErrActiveRunExists) {
+		t.Fatalf("got %v, want ErrActiveRunExists", err)
+	}
+	if steps, _ := s.ThreadSteps(ctx, th); len(steps) != 1 {
+		t.Errorf("%d steps, want 1", len(steps))
+	}
+}

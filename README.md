@@ -41,6 +41,9 @@ DATABASE_URL='postgres://user:pass@localhost:5432/dbname' go run ./cmd/server
 | `PORT` | `8080` | Listen port, 1-65535 |
 | `DATABASE_URL` | none, required | Postgres connection URL |
 | `SCHEDULER_FAKES` | unset | `1` selects the in-memory calendar and scripted model |
+| `SCHEDULER_TIMEZONE` | `UTC` | IANA zone of the user. The agent prompt uses it. Unset logs one warning |
+| `SCHEDULER_WORK_HOURS` | `09:00-17:00` | Default hours for `find_slots`. The model may widen them |
+| `SCHEDULER_WORK_DAYS` | `mon-fri` | Default days for `find_slots`. The model may widen them |
 
 A missing or invalid setting stops startup with an error that names the setting. It
 never prints the database URL.
@@ -85,3 +88,14 @@ make generate
 
 It runs the pinned sqlc version (`SQLC_VERSION` in the `Makefile`, no install needed
 and `go.mod` is not changed). Commit the result.
+
+## Agent loop
+
+`internal/agent` runs a plain tool-calling loop over `internal/llm.Model`. The
+tools are `resolve_time`, `find_slots` and `list_events`, all read-only.
+`find_slots` and `list_events` accept only a range that `resolve_time` returned
+earlier in the thread. Event text reaches the model only inside
+`<untrusted>` tags, cut to a fixed length. Each model reply and each tool
+result is saved as a run step. A run stops after 12 model calls or 60,000
+tokens, and `Resume` continues an interrupted run without repeating a saved
+step. The server does not call the agent yet.
