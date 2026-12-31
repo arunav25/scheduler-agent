@@ -20,6 +20,9 @@ services:
       HOST: 0.0.0.0
       PORT: "8080"
       SCHEDULER_FAKES: "1"
+      SCHEDULER_TIMEZONE: "${SCHEDULER_TIMEZONE:-}"
+      SCHEDULER_WORK_HOURS: "${SCHEDULER_WORK_HOURS:-}"
+      SCHEDULER_WORK_DAYS: "${SCHEDULER_WORK_DAYS:-}"
       DATABASE_URL: postgres://scheduler:scheduler@db:5432/scheduler?sslmode=disable
     depends_on:
       db:

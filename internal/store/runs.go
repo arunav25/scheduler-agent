@@ -185,6 +185,31 @@ func (s *Store) CreateRun(ctx context.Context, threadID string) (Run, error) {
 	return toRun(r), nil
 }
 
+// CreateRunWithMessage starts a run and saves its first step in one
+// transaction, so a crash never leaves an active run with no steps. It
+// returns ErrActiveRunExists when the thread already has an active run.
+func (s *Store) CreateRunWithMessage(ctx context.Context, threadID string, kind StepKind, payload json.RawMessage) (Run, Step, error) {
+	if !kind.valid() || !json.Valid(payload) {
+		return Run{}, Step{}, fmt.Errorf("store: create run: %w", ErrInvalid)
+	}
+	var run Run
+	var step Step
+	err := s.inTx(ctx, func(q *db.Queries) error {
+		now := s.clk.Now()
+		r, err := q.InsertRun(ctx, db.InsertRunParams{ThreadID: threadID, CreatedAt: now})
+		if err != nil {
+			return mapErr("create run", err)
+		}
+		row, err := q.InsertStep(ctx, db.InsertStepParams{RunID: r.ID, Seq: 1, Kind: string(kind), Payload: payload, CreatedAt: now})
+		if err != nil {
+			return mapErr("create run", err)
+		}
+		run, step = toRun(r), toStep(row)
+		return nil
+	})
+	return run, step, err
+}
+
 // ActiveRun returns the thread's running or waiting run, or ErrNotFound.
 func (s *Store) ActiveRun(ctx context.Context, threadID string) (Run, error) {
 	r, err := s.q.GetActiveRun(ctx, threadID)

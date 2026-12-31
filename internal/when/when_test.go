@@ -64,6 +64,10 @@ func TestResolve(t *testing.T) {
 			[]string{"the coming Friday", "Friday of next week"}, "UTC"},
 		{"ISO date-time keeps its seconds", "2026-06-11T10:30:45", jun10, ny,
 			[]string{"2026-06-11T14:30:45Z/2026-06-11T14:30:45Z"}, nil, ny},
+		{"ISO date, space and time is 24-hour", "2026-06-11 15:30", jun10, ny,
+			[]string{"2026-06-11T19:30:00Z/2026-06-11T19:30:00Z"}, nil, ny},
+		{"9-5 reads across the day", "2026-06-11 9-5", jun10, ny,
+			[]string{"2026-06-11T13:00:00Z/2026-06-11T21:00:00Z"}, nil, ny},
 		{"range takes suffix from the end", "tomorrow 2-4pm", jun10, ny,
 			[]string{"2026-06-11T18:00:00Z/2026-06-11T20:00:00Z"}, nil, ny},
 		{"zone in text wins and keeps case; passed time rolls to tomorrow", "noon Europe/London", jun10, ny,
@@ -160,6 +164,7 @@ func TestWallTime(t *testing.T) {
 		skipped bool
 	}{
 		{"skipped gives the jump", time.March, 8, 150, []string{"2026-03-08T07:00:00Z"}, true},
+		{"skipped time gives the exact second of the jump", time.March, 8, 127, []string{"2026-03-08T07:00:00Z"}, true},
 		{"repeated gives both", time.November, 1, 90, []string{"2026-11-01T05:30:00Z", "2026-11-01T06:30:00Z"}, false},
 	}
 	for _, tt := range tests {

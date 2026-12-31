@@ -24,7 +24,7 @@ func WallTime(loc *time.Location, y int, m time.Month, d, minute int) (instants 
 	lo, hi := l.instants[0], l.instants[1]
 	base := offsetAt(loc, lo)
 	for hi.Sub(lo) > time.Second {
-		mid := lo.Add(hi.Sub(lo) / 2)
+		mid := lo.Add((hi.Sub(lo) / 2).Truncate(time.Second)) // whole seconds: the jump is exact
 		if offsetAt(loc, mid) == base {
 			lo = mid
 		} else {
