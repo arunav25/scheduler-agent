@@ -4,6 +4,7 @@ package calendar
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/arunav25/scheduler-agent/internal/when"
@@ -23,6 +24,8 @@ type Event struct {
 	Zone      string    // IANA zone name
 	Attendees []string  // attendee IDs
 	Version   string    // opaque; changes on every move
+	Refusal   Refusal   // why the event cannot be moved or cancelled, or empty
+	Only      bool      // one occurrence of a recurring series
 }
 
 // Busy is a half-open busy span in UTC. EventID names the event that causes
@@ -43,6 +46,9 @@ type FreeBusy struct {
 // repeat with the same key returns the first result and changes nothing.
 // Writes do not check free/busy. The commit step must recheck first.
 type Calendar interface {
+	// Name labels the calendar: "local" or "google:<id>", plus
+	// InvitesSuffix when guests are notified. Drafts save it.
+	Name() string
 	ListEvents(ctx context.Context, r when.Range) ([]Event, error)
 	GetEvent(ctx context.Context, id string) (Event, error)
 	FreeBusy(ctx context.Context, attendees []string, r when.Range) (FreeBusy, error)
@@ -58,3 +64,31 @@ type Calendar interface {
 	// on cancelled events too.
 	Applied(ctx context.Context, key string) (Event, bool, error)
 }
+
+// LocalName is the label of the Postgres and in-memory calendars.
+const LocalName = "local"
+
+// InvitesSuffix ends the label of a calendar that notifies guests.
+const InvitesSuffix = " (invites sent)"
+
+// Notifies reports whether a calendar with this label notifies guests.
+func Notifies(label string) bool { return strings.HasSuffix(label, InvitesSuffix) }
+
+// Refusal says why an event may not be moved or cancelled.
+type Refusal string
+
+// The reasons an event is refused.
+const (
+	RefusedAllDay       Refusal = "all_day"
+	RefusedEventType    Refusal = "event_type"
+	RefusedNotOrganizer Refusal = "not_organizer"
+	RefusedSeries       Refusal = "series"
+)
+
+// RefusedError means a move or cancel names an event that may not be changed.
+type RefusedError struct {
+	ID     string
+	Reason Refusal
+}
+
+func (e RefusedError) Error() string { return "calendar: event cannot be changed: " + e.ID }

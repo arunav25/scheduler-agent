@@ -23,6 +23,9 @@ var uuidRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4
 // transaction. The tables come from the store's migrations.
 type Local struct{ pool *pgxpool.Pool }
 
+// Name labels the calendar in drafts.
+func (l *Local) Name() string { return LocalName }
+
 // NewLocal returns a calendar on an open pool.
 func NewLocal(pool *pgxpool.Pool) *Local { return &Local{pool: pool} }
 
@@ -160,7 +163,7 @@ func (l *Local) Create(ctx context.Context, key string, e Event) (Event, error) 
 	return l.write(ctx, "create", key, "", func(tx pgx.Tx) (Event, error) {
 		var v int64
 		err := tx.QueryRow(ctx, `INSERT INTO events (id, title, start_at, end_at, zone, attendees)
-			VALUES ((SELECT event_id FROM calendar_keys WHERE key = $1), $2, $3, $4, $5, $6) RETURNING id, version`,
+			VALUES ((SELECT event_id FROM calendar_keys WHERE key = $1)::uuid, $2, $3, $4, $5, $6) RETURNING id, version`,
 			key, e.Title, e.Start, e.End, e.Zone, nonNil(e.Attendees)).Scan(&e.ID, &v)
 		if err != nil {
 			return Event{}, unavailable("create", err)

@@ -137,6 +137,104 @@ Errors look like `{"error":{"code":"...","message":"..."}}`.
 An approval covers one exact draft. If a newer message replaced the draft, approving
 it returns 409 `draft_superseded`.
 
+## Use Google Calendar
+
+The agent can use a real Google Calendar instead of the local one. Sign in once; the
+server then reads and changes your events. Without `CALENDAR=google` nothing changes.
+
+The agent asks Google for two permissions only: events on calendars you own
+(`calendar.events.owned`) and availability (`calendar.events.freebusy`).
+
+### 1. Create the Google credentials
+
+You need a Google account. You do this once, in the Google Cloud console. It costs
+nothing for this use.
+
+1. Open https://console.cloud.google.com/ and sign in. Create a project with the
+   project picker at the top: **New project**, any name, **Create**. Select it.
+2. Enable the API. Open **APIs & Services > Library**, search for **Google Calendar
+   API**, open it and click **Enable**.
+3. Set up the consent screen. Open **Google Auth Platform** (or **APIs & Services >
+   OAuth consent screen**) and click **Get started**. Give it any app name and your
+   email as the support email. Choose **External** as the audience. Add your email as
+   the contact and finish.
+4. Add yourself as a test user. Under **Audience**, find **Test users**, click **Add
+   users**, and enter the Google address you will sign in with. Keep the app in
+   **Testing**.
+5. Add the permissions. Under **Data access**, click **Add or remove scopes**. Add
+   `.../auth/calendar.events.owned` and `.../auth/calendar.events.freebusy`. Paste them
+   in the box under "Manually add scopes" if they are not in the list. Save.
+6. Create the client. Under **Clients** (or **APIs & Services > Credentials > Create
+   credentials > OAuth client ID**), choose application type **Desktop app**, any name,
+   **Create**. Click **Download JSON**.
+7. Save the file as `google/credentials.json` in this repository. The folder `google/`
+   is ignored by git and by Docker builds. Never commit this file, and never put it
+   in an image.
+
+### 2. Sign in
+
+```
+make google-login
+```
+
+It builds the image, then runs a one-off container with your `google/` folder
+mounted. It prints a URL. Open the URL in your browser, choose your account, and
+allow both permissions. Google then sends the browser to
+`http://127.0.0.1:8085/callback`. The container publishes that port on `127.0.0.1`
+only. The sign-in uses a random state and PKCE. It saves `google/token.json` with mode
+0600. When it ends, `make up` restarts the server so that it sees the new settings.
+
+If you untick a permission, or Google sends no refresh token, nothing is saved and
+the message says what to do. To sign in again, run `make google-login` again.
+
+Use `make up`, not plain `docker compose up`: `make` runs the container as your own
+user, so that it can read and replace the token file.
+
+**If the redirect cannot reach the container** (for example Docker runs on another
+machine), sign in on the host instead. It needs Go:
+
+```
+go run ./cmd/agent auth google     # reads google/credentials.json, writes google/token.json
+```
+
+Then `make up`. The token file in `google/` is mounted into the container.
+
+### 3. Turn it on
+
+In `.env` (copy `.env.example` first) set `CALENDAR=google`. To try it safely, make a
+second calendar in Google Calendar, copy its **Calendar ID** from its settings under
+**Integrate calendar**, and set `GOOGLE_CALENDAR_ID` to it. Run `make up`. The startup
+log says `"calendar":"google"`.
+
+With a separate test calendar, only that calendar's events count as busy. A guest's
+availability is visible only when the guest shares it with you; otherwise the summary
+says it "cannot be read".
+
+### What to expect
+
+- Guests get no invitations or updates unless `GOOGLE_SEND_UPDATES=all`. The draft
+  summary says which applies.
+- The agent moves or cancels only normal timed events that you organize. It refuses
+  all-day events, other event types, events organized by someone else, and a whole
+  recurring series. One occurrence of a series can be changed, and the summary says
+  "Only this occurrence."
+- A retry never creates, moves or cancels twice.
+- Without a usable token the server still starts and `/health` answers. A change you
+  approved waits, and the thread state says to run `make google-login`. It finishes
+  after you sign in.
+- While the Google app is in **Testing**, Google ends the sign-in after 7 days. Run
+  `make google-login` again, or publish the app (**Audience > Publish app**) to avoid
+  this.
+- To disconnect, delete `google/token.json` and remove the app at
+  https://myaccount.google.com/permissions.
+
+### Not verified yet
+
+The tests use a local test server. These steps have not been run with a real account: the real Google sign-in, `make google-login`,
+the Docker mount, and any live call. The first live run should also confirm that Google
+accepts `If-Match` on the move (a PATCH) and that the two permissions are enough for
+every call. Try it on a test calendar first.
+
 ## Terminal client
 
 `agent` is a client of the server. It needs `SCHEDULER_URL` (default
@@ -162,8 +260,9 @@ pauses the run. The user approves or rejects it through the API or the terminal
 client, and only then does code write the calendar. A rejection reason goes back to
 the model.
 
-The calendar is local, stored in Postgres, and survives a restart. It knows only the
-user: every other attendee is unverified, and no guest is notified. Run one server
+By default the calendar is local, stored in Postgres, and survives a restart. It knows
+only the user: every other attendee is unverified, and no guest is notified. With
+`CALENDAR=google` it is a Google Calendar (see "Use Google Calendar"). Run one server
 process per database. The server finishes any approved change whose write
 was interrupted, at start and then about every minute.
 
@@ -179,7 +278,12 @@ was interrupted, at start and then about every minute.
 | `MAX_STREAMS` | `16` | Open event streams |
 | `PORT` | `8080` | Listen port, 1-65535 |
 | `DATABASE_URL` | none, required | Postgres connection URL |
-| `SCHEDULER_FAKES` | unset | `1` selects the demo model and ignores the key. `0` or unset calls the real model. The calendar is always local, in Postgres |
+| `SCHEDULER_FAKES` | unset | `1` selects the demo model and ignores the key. `0` or unset calls the real model. It does not choose the calendar: see `CALENDAR` |
+| `CALENDAR` | `local` | `local` is the Postgres calendar. `google` uses Google Calendar. Another value stops startup |
+| `GOOGLE_CALENDAR_ID` | `primary` | The Google calendar to use. Try a separate test calendar first |
+| `GOOGLE_CREDENTIALS_FILE` | `google/credentials.json` | The Desktop client file. Docker sets `/google/credentials.json` |
+| `GOOGLE_TOKEN_FILE` | `google/token.json` | The saved sign-in, mode 0600. Docker sets `/google/token.json` |
+| `GOOGLE_SEND_UPDATES` | `none` | `all` sends invitations and updates to guests. Anything else but `none` stops startup |
 | `ANTHROPIC_API_KEY` | none | Required unless `SCHEDULER_FAKES=1`. Never logged |
 | `ANTHROPIC_MODEL` | `claude-opus-5-6` | Model id |
 | `SCHEDULER_TIMEZONE` | `UTC` | IANA zone of the user. The agent prompt uses it. Unset logs one warning |

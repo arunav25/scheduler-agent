@@ -30,6 +30,19 @@ services:
       SCHEDULER_WORK_HOURS: "${SCHEDULER_WORK_HOURS:-}"
       SCHEDULER_WORK_DAYS: "${SCHEDULER_WORK_DAYS:-}"
       DATABASE_URL: postgres://scheduler:scheduler@db:5432/scheduler?sslmode=disable
+      # The calendar is local unless CALENDAR=google. These are paths and
+      # choices only: the credentials and the token live in ./google, which is
+      # mounted below at run time and never enters the image.
+      CALENDAR: "${CALENDAR:-local}"
+      GOOGLE_CALENDAR_ID: "${GOOGLE_CALENDAR_ID:-}"
+      GOOGLE_SEND_UPDATES: "${GOOGLE_SEND_UPDATES:-}"
+      GOOGLE_CREDENTIALS_FILE: /google/credentials.json
+      GOOGLE_TOKEN_FILE: /google/token.json
+    # make sets RUN_AS to your user, so the server can read and replace the
+    # token file in ./google. Without make the image user is used.
+    user: "${RUN_AS:-65532:65532}"
+    volumes:
+      - ./google:/google
     # Docker stops a container after 10 s. The server's shutdown grace is 10 s.
     stop_grace_period: 15s
     depends_on:

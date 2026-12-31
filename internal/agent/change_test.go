@@ -565,3 +565,88 @@ func TestCancelSummaryShowsOneZone(t *testing.T) {
 		t.Errorf("summary = %s", s)
 	}
 }
+
+// namedCal gives a Fake a label and, if set, makes GetEvent refuse changes.
+type namedCal struct {
+	*calendar.Fake
+	name   string
+	refuse calendar.Refusal
+}
+
+func (c *namedCal) Name() string { return c.name }
+func (c *namedCal) GetEvent(ctx context.Context, id string) (calendar.Event, error) {
+	e, err := c.Fake.GetEvent(ctx, id)
+	e.Refusal = c.refuse
+	return e, err
+}
+
+func TestDraftBelongsToOneCalendarAndOneKindOfEvent(t *testing.T) {
+	seed := calendar.Event{ID: "evt-seed", Title: "Standup", Start: mustTime(at14), End: mustTime(at14).Add(time.Hour), Zone: zoneNY}
+	move := `{"action":"move","event_id":"evt-seed","start":"` + at16 + `","zone":"` + zoneNY + `"}`
+	run := func(t *testing.T, cal *namedCal, input string) (*env, Outcome) {
+		e := newChangeEnv(t, cal, proposeScript(input, "Done.")...)
+		out, err := e.a.Run(context.Background(), e.thread, "go")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e, out
+	}
+	approve := func(t *testing.T, e *env, out Outcome, wantCode string, cal *namedCal) {
+		t.Helper()
+		before := fmt.Sprint(events(t, cal))
+		if _, err := e.a.Approve(context.Background(), out.Draft.DraftID, out.Draft.Hash); err != nil {
+			t.Fatal(err)
+		}
+		if d := draftStatus(t, e, out.Draft.DraftID); d.Status != store.ApprovalFailed || d.Code != wantCode {
+			t.Errorf("draft = %+v, want failed %s", d, wantCode)
+		}
+		if fmt.Sprint(events(t, cal)) != before {
+			t.Error("the calendar changed")
+		}
+	}
+
+	t.Run("a draft fails when the calendar setting changed", func(t *testing.T) {
+		cal := &namedCal{Fake: calendar.NewFake(), name: "google:a"}
+		e, out := run(t, cal, createInput(at15))
+		if !strings.Contains(out.Draft.Summary, "Calendar: Google (a)") {
+			t.Errorf("summary = %q", out.Draft.Summary)
+		}
+		e.a.Calendar = &namedCal{Fake: cal.Fake, name: "google:b"}
+		approve(t, e, out, "wrong_calendar", cal)
+	})
+	t.Run("a refused event gets no draft", func(t *testing.T) {
+		cal := &namedCal{Fake: calendar.NewFake(calendar.WithEvents(seed)), name: "local", refuse: calendar.RefusedSeries}
+		e, out := run(t, cal, move)
+		if out.Draft != nil || !strings.Contains(lastResult(t, e), `"code":"not_changeable"`) {
+			t.Errorf("outcome %+v, result %s", out, lastResult(t, e))
+		}
+	})
+	t.Run("an event that became refused fails at commit", func(t *testing.T) {
+		cal := &namedCal{Fake: calendar.NewFake(calendar.WithEvents(seed)), name: "local"}
+		e, out := run(t, cal, move)
+		cal.refuse = calendar.RefusedSeries
+		approve(t, e, out, "not_changeable", cal)
+	})
+}
+
+func TestBusyBesidesClipsTheOldSlot(t *testing.T) {
+	old0, old1 := mustTime(at14), mustTime(at15)
+	span := func(s, e string, id string) calendar.Busy {
+		return calendar.Busy{Start: mustTime(s), End: mustTime(e), EventID: id}
+	}
+	tests := []struct {
+		name string
+		busy map[string][]calendar.Busy
+		want bool
+	}{
+		{"guest busy inside the old slot is unknown", map[string][]calendar.Busy{"a@example.com": {span(at14, at15, "")}}, false},
+		{"guest busy outside the old slot blocks", map[string][]calendar.Busy{"a@example.com": {span("2026-06-11T14:30:00Z", at16, "")}}, true},
+	}
+	for _, c := range tests {
+		t.Run(c.name, func(t *testing.T) {
+			if got := busyBesides(calendar.FreeBusy{Busy: c.busy}, "evt", old0, old1); got != c.want {
+				t.Errorf("busyBesides = %v, want %v", got, c.want)
+			}
+		})
+	}
+}

@@ -9,13 +9,18 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/arunav25/scheduler-agent/internal/store"
 )
 
 var schemaSeq atomic.Int32
 
 // newLocal returns a Local on its own Postgres schema.
-func newLocal(t *testing.T) *Local {
+func newLocal(t *testing.T) *Local { return NewLocal(testPool(t)) }
+
+// testPool returns a pool on its own Postgres schema, or skips the test.
+func testPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	url := os.Getenv("TEST_DATABASE_URL")
 	if url == "" {
@@ -46,7 +51,7 @@ func newLocal(t *testing.T) *Local {
 	if err := store.Migrate(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
-	return NewLocal(pool)
+	return pool
 }
 
 func TestLocalCalendar(t *testing.T) {

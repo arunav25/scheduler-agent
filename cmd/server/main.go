@@ -20,6 +20,7 @@ import (
 
 	"github.com/arunav25/scheduler-agent/internal/agent"
 	"github.com/arunav25/scheduler-agent/internal/calendar"
+	"github.com/arunav25/scheduler-agent/internal/calendar/googleauth"
 	"github.com/arunav25/scheduler-agent/internal/clock"
 	"github.com/arunav25/scheduler-agent/internal/llm"
 	"github.com/arunav25/scheduler-agent/internal/store"
@@ -93,7 +94,7 @@ func run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	srv := newServer(ctx, cfg, clock.Real{}, model, pool, log)
 	pc := pool.Config().ConnConfig
 	log.Info("server starting", "host", cfg.Host, "port", cfg.Port, "fakes", cfg.Fakes, "model", model.Name(),
-		"auth", srv.useAuth, "db_host", pc.Host, "db_name", pc.Database)
+		"calendar", cfg.Calendar, "auth", srv.useAuth, "db_host", pc.Host, "db_name", pc.Database)
 
 	// Listening comes first: a slow calendar must not delay /health. The sweep
 	// finishes approved drafts and resumes unfinished runs, then repeats.
@@ -108,7 +109,7 @@ func newServer(ctx context.Context, cfg Config, clk clock.Clock, model llm.Model
 	h := newHub()
 	st := store.New(pool, clk)
 	st.OnChange = h.notify
-	a := agent.New(agent.Agent{Model: model, Calendar: calendar.NewLocal(pool), Clock: clk,
+	a := agent.New(agent.Agent{Model: model, Calendar: newCalendar(cfg, pool, log), Clock: clk,
 		Store: st, Log: log, Zone: cfg.Zone, WorkHours: cfg.WorkHours, WorkDays: cfg.WorkDays})
 	s := &server{log: log, clk: clk, store: st, agent: a, hub: h, ping: pool.Ping, hasModel: model != nil, zone: cfg.Zone, modelName: modelName(model),
 		hosts: hostSet(cfg.AllowedHosts), streams: make(chan struct{}, cfg.MaxStreams), done: make(chan struct{}),
@@ -118,6 +119,20 @@ func newServer(ctx context.Context, cfg Config, clk clock.Clock, model llm.Model
 	}
 	s.mgr = newManager(ctx, a, st, log, model != nil, cfg.MaxRuns)
 	return s
+}
+
+// newCalendar picks the calendar. Google needs no token at start: the token
+// loads at the first call, so the server boots and /health answers before
+// anyone has signed in.
+func newCalendar(cfg Config, pool *pgxpool.Pool, log *slog.Logger) calendar.Calendar {
+	if cfg.Calendar != "google" {
+		return calendar.NewLocal(pool)
+	}
+	tok := googleauth.NewTokenFunc(cfg.GoogleCredsFile, cfg.GoogleTokenFile, log)
+	if _, err := tok(context.Background()); err != nil {
+		log.Warn("google calendar not signed in: run make google-login")
+	}
+	return calendar.NewGoogle(calendar.GoogleConfig{CalendarID: cfg.GoogleCalendar, SendUpdates: cfg.GoogleUpdates}, pool, tok)
 }
 
 func openAndMigrate(ctx context.Context, url string, maxConns int32) (*pgxpool.Pool, error) {
