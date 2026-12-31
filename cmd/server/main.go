@@ -87,10 +87,12 @@ func run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	var model llm.Model
 	if cfg.Fakes {
 		model = llm.NewDemo()
+	} else {
+		model = llm.NewAnthropic(llm.AnthropicConfig{APIKey: cfg.AnthropicKey, Model: cfg.AnthropicModel})
 	}
 	srv := newServer(ctx, cfg, clock.Real{}, model, pool, log)
 	pc := pool.Config().ConnConfig
-	log.Info("server starting", "host", cfg.Host, "port", cfg.Port, "fakes", cfg.Fakes,
+	log.Info("server starting", "host", cfg.Host, "port", cfg.Port, "fakes", cfg.Fakes, "model", model.Name(),
 		"auth", srv.useAuth, "db_host", pc.Host, "db_name", pc.Database)
 
 	// Listening comes first: a slow calendar must not delay /health. The sweep
@@ -108,7 +110,7 @@ func newServer(ctx context.Context, cfg Config, clk clock.Clock, model llm.Model
 	st.OnChange = h.notify
 	a := agent.New(agent.Agent{Model: model, Calendar: calendar.NewLocal(pool), Clock: clk,
 		Store: st, Log: log, Zone: cfg.Zone, WorkHours: cfg.WorkHours, WorkDays: cfg.WorkDays})
-	s := &server{log: log, clk: clk, store: st, agent: a, hub: h, ping: pool.Ping, hasModel: model != nil, zone: cfg.Zone,
+	s := &server{log: log, clk: clk, store: st, agent: a, hub: h, ping: pool.Ping, hasModel: model != nil, zone: cfg.Zone, modelName: modelName(model),
 		hosts: hostSet(cfg.AllowedHosts), streams: make(chan struct{}, cfg.MaxStreams), done: make(chan struct{}),
 		poll: 2 * time.Second, keepalive: 15 * time.Second}
 	if cfg.APIToken != "" {
@@ -179,4 +181,11 @@ func healthcheck(port int) error {
 		return fmt.Errorf("healthcheck failed: status %d", resp.StatusCode)
 	}
 	return nil
+}
+
+func modelName(m llm.Model) string {
+	if m == nil {
+		return ""
+	}
+	return m.Name()
 }

@@ -19,7 +19,10 @@ services:
     environment:
       HOST: 0.0.0.0
       PORT: "8080"
-      SCHEDULER_FAKES: "1"
+      # Compose reads an optional .env. Without one, the fakes run: no key is needed.
+      SCHEDULER_FAKES: "${SCHEDULER_FAKES:-1}"
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      ANTHROPIC_MODEL: "${ANTHROPIC_MODEL:-}"
       # Public default, for local use only: the port is published on 127.0.0.1.
       # The server checks the Host header too. Set API_TOKEN to use your own.
       API_TOKEN: "${API_TOKEN:-local-dev-token}"

@@ -36,6 +36,7 @@ type cli struct {
 	thread string
 	last   int64         // id of the last step printed
 	retry  time.Duration // first wait before a stream reconnect
+	model  string        // "demo" or the model id, from the server
 }
 
 func run(ctx context.Context, args []string, getenv func(string) string, in io.Reader, out io.Writer) error {
@@ -58,8 +59,10 @@ func run(ctx context.Context, args []string, getenv func(string) string, in io.R
 		}
 		return err
 	}
-	fmt.Fprintln(c.out, "This server may use a demo model that understands only a few sentences, for example:")
-	fmt.Fprintln(c.out, "  book Lunch tomorrow at 1pm for 30 minutes | list tomorrow | move Lunch to friday at 2pm | cancel Lunch")
+	if c.model == "demo" {
+		fmt.Fprintln(c.out, "The demo model understands only a few sentences, for example:")
+		fmt.Fprintln(c.out, "  book Lunch tomorrow at 1pm for 30 minutes | list tomorrow | move Lunch to friday at 2pm | cancel Lunch")
+	}
 	fmt.Fprintf(c.out, "Thread: %s (continue it later with: agent -thread %s)\n", c.thread, c.thread)
 	err := c.loop(ctx)
 	if ctx.Err() != nil { // Ctrl-C: stop quietly, the thread stays as it is
@@ -71,24 +74,24 @@ func run(ctx context.Context, args []string, getenv func(string) string, in io.R
 
 func (c *cli) openThread(ctx context.Context, id string) error {
 	if id == "" {
-		var v struct{ ID, Timezone string }
+		var v struct{ ID, Timezone, Model string }
 		if err := c.api.do(ctx, "POST", "/threads", nil, &v); err != nil {
 			return err
 		}
 		c.thread = v.ID
-		c.printZone(v.Timezone)
+		c.printInfo(v.Timezone, v.Model)
 		return nil
 	}
 	var v struct {
-		ID, Timezone string
-		Messages     []stepView
-		State        state
+		ID, Timezone, Model string
+		Messages            []stepView
+		State               state
 	}
 	if err := c.api.do(ctx, "GET", "/threads/"+id, nil, &v); err != nil {
 		return err
 	}
 	c.thread = id
-	c.printZone(v.Timezone)
+	c.printInfo(v.Timezone, v.Model)
 	for _, m := range v.Messages {
 		c.printStep(m)
 	}
@@ -96,7 +99,11 @@ func (c *cli) openThread(ctx context.Context, id string) error {
 	return nil
 }
 
-func (c *cli) printZone(zone string) {
+func (c *cli) printInfo(zone, model string) {
+	if model != "" {
+		c.model = clean(model)
+		fmt.Fprintf(c.out, "Model: %s\n", c.model)
+	}
 	if zone != "" {
 		fmt.Fprintf(c.out, "Time zone: %s\n", clean(zone))
 	}

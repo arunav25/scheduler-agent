@@ -6,6 +6,8 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,9 +28,9 @@ var ErrRunBusy = errors.New("agent: run is busy")
 // counted from saved steps, so a resume does not reset them.
 type Limits struct {
 	MaxSteps     int           // model calls per run; default 12
-	MaxTokens    int           // input plus output tokens per run; default 60,000
-	MaxOutput    int           // output tokens per model call; default 2048
-	ModelTimeout time.Duration // per model call; default 60s
+	MaxTokens    int           // input plus output tokens per run; default 200,000
+	MaxOutput    int           // output tokens per model call; default 16,000 (thinking counts)
+	ModelTimeout time.Duration // per model call; default 120s
 	ToolTimeout  time.Duration // per tool call; default 10s
 
 	CommitAttempts int           // tries to write one approved draft; default 3
@@ -94,10 +96,10 @@ func New(a Agent) *Agent {
 		}
 	}
 	def(&a.Limits.MaxSteps, 12)
-	def(&a.Limits.MaxTokens, 60000)
-	def(&a.Limits.MaxOutput, 2048)
+	def(&a.Limits.MaxTokens, 200000)
+	def(&a.Limits.MaxOutput, 16000)
 	if a.Limits.ModelTimeout <= 0 {
-		a.Limits.ModelTimeout = 60 * time.Second
+		a.Limits.ModelTimeout = 120 * time.Second
 	}
 	if a.Limits.ToolTimeout <= 0 {
 		a.Limits.ToolTimeout = 10 * time.Second
@@ -143,6 +145,10 @@ type (
 		ToolCalls []llm.ToolCall `json:"tool_calls,omitempty"`
 		Usage     llm.Usage      `json:"usage"`
 		Stop      llm.StopReason `json:"stop,omitempty"`
+		// Raw is opaque provider data, replayed only within the run. It is never
+		// shown or logged. Key says which prompt and tools it belongs to.
+		Raw json.RawMessage `json:"raw,omitempty"`
+		Key string          `json:"key,omitempty"`
 	}
 	resultPayload struct {
 		CallID  string `json:"call_id"`
@@ -313,20 +319,23 @@ func (l *loop) run1(ctx context.Context) (Outcome, error) {
 			a.Log.Warn("run cannot be read", "run", l.run.ID)
 			return l.stop(ctx, StatusError, "I stopped because the saved conversation could not be read. Please start again.")
 		}
-		if r := own.reply; r != nil && len(own.pending()) == len(r.ToolCalls) {
+		if r := own.reply; r != nil {
+			stop := effectiveStop(r)
 			switch {
-			case r.Stop == llm.StopMaxTokens:
+			case stop == llm.StopMaxTokens:
 				return l.stop(ctx, StatusError, "I stopped because my reply was cut off by the output limit. Please try a simpler request.")
-			case r.Text == "" && len(r.ToolCalls) == 0:
+			case stop == llm.StopRefusal:
+				return l.stop(ctx, StatusError, "I stopped because the model declined to answer this request. Please rephrase or try something else.")
+			case stop == llm.StopUnknown:
+				return l.stop(ctx, StatusError, "I stopped because the model ended its reply in a way I do not handle. Please try again.")
+			case r.Text == "" && (len(r.ToolCalls) == 0 || stop == llm.StopEndTurn):
 				return l.stop(ctx, StatusError, "I stopped because the model gave an empty reply. Please try again.")
+			case len(r.ToolCalls) == 0 || stop == llm.StopEndTurn: // the answer is saved; no tool runs
+				if err := a.Store.CompleteRun(ctx, l.run.ID); err != nil && !errors.Is(err, store.ErrConflict) {
+					return Outcome{}, fmt.Errorf("agent: complete run: %w", err)
+				}
+				return Outcome{RunID: l.run.ID, Status: StatusDone, Answer: r.Text}, nil
 			}
-		}
-
-		if own.reply != nil && len(own.reply.ToolCalls) == 0 { // the answer is saved
-			if err := a.Store.CompleteRun(ctx, l.run.ID); err != nil && !errors.Is(err, store.ErrConflict) {
-				return Outcome{}, fmt.Errorf("agent: complete run: %w", err)
-			}
-			return Outcome{RunID: l.run.ID, Status: StatusDone, Answer: own.reply.Text}, nil
 		}
 		if pending := own.pending(); len(pending) > 0 {
 			paused, err := l.runTools(ctx, pending)
@@ -374,7 +383,9 @@ func (l *loop) stop(ctx context.Context, st Status, msg string) (Outcome, error)
 // when the run ended.
 func (l *loop) callModel(ctx context.Context) (out Outcome, done bool, err error) {
 	a := l.a
-	msgs, err := buildMessages(l.thread)
+	system, tools := a.systemPrompt(), a.toolDefs()
+	key := replayKey(a.Model.Name(), system, tools)
+	msgs, err := buildMessages(l.thread, l.run.ID, a.loc, key)
 	if err != nil {
 		out, err = l.stop(ctx, StatusError, "I stopped because the saved conversation could not be read. Please start again.")
 		return out, true, err
@@ -383,23 +394,32 @@ func (l *loop) callModel(ctx context.Context) (out Outcome, done bool, err error
 	defer cancel()
 	began := a.Clock.Now()
 	resp, merr := a.Model.Complete(mctx, llm.Request{
-		System: a.systemPrompt(), Messages: msgs, Tools: a.toolDefs(), MaxTokens: a.Limits.MaxOutput,
+		System: system, Messages: msgs, Tools: tools, MaxTokens: a.Limits.MaxOutput,
 	})
 	if merr != nil {
 		if ctx.Err() != nil { // shutdown: leave the run for Resume
 			return Outcome{}, true, fmt.Errorf("agent: model call: %w", ctx.Err())
 		}
 		a.Log.Info("model call failed", "run", l.run.ID, "model", true, "status", "error", "ms", a.Clock.Now().Sub(began).Milliseconds())
-		if errors.Is(merr, context.DeadlineExceeded) {
+		var le *llm.Error
+		switch {
+		case errors.Is(merr, context.DeadlineExceeded):
 			out, err = l.stop(ctx, StatusTimeout, "I stopped because the model took too long to answer. Please try again.")
-		} else {
+		case errors.As(merr, &le): // kind, status and request id only: never a body
+			a.Log.Info("model call error", "run", l.run.ID, "kind", string(le.Kind), "status", le.Status, "request_id", le.RequestID)
+			out, err = l.stop(ctx, StatusError, le.UserMessage())
+		default:
 			out, err = l.stop(ctx, StatusError, "I stopped because the model call failed. Please try again.")
 		}
 		return out, true, err
 	}
 	reply := resp.Message
-	if err := l.save(ctx, store.StepModelReply, replyPayload{Text: reply.Text, ToolCalls: reply.ToolCalls, Usage: resp.Usage, Stop: resp.Stop}); err != nil {
+	if err := l.save(ctx, store.StepModelReply, replyPayload{Text: reply.Text, ToolCalls: reply.ToolCalls, Usage: resp.Usage, Stop: resp.Stop,
+		Raw: reply.Raw, Key: key}); err != nil {
 		return Outcome{}, true, err
+	}
+	if resp.Stop == llm.StopUnknown {
+		a.Log.Warn("model stop reason not handled", "run", l.run.ID, "stop_raw", resp.StopRaw)
 	}
 	a.Log.Info("model step", "run", l.run.ID, "step", len(l.thread), "model", true, "status", "ok",
 		"ms", a.Clock.Now().Sub(began).Milliseconds(), "tokens", resp.Usage.Total())
@@ -504,4 +524,31 @@ func resultStatus(content string) string {
 		return r.Error.Code
 	}
 	return "ok"
+}
+
+// effectiveStop is the stop reason of a saved reply. Rows saved before the
+// field existed have none.
+func effectiveStop(r *replyPayload) llm.StopReason {
+	switch {
+	case r.Stop != "":
+		return r.Stop
+	case len(r.ToolCalls) > 0:
+		return llm.StopToolUse
+	}
+	return llm.StopEndTurn
+}
+
+// replayKey names the model, system prompt and tools a reply was made with.
+// A provider rejects replayed reasoning when any of them changed.
+func replayKey(model, system string, tools []llm.ToolDef) string {
+	h := sha256.New()
+	enc := json.NewEncoder(h)
+	_ = enc.Encode(model)
+	_ = enc.Encode(system)
+	for _, t := range tools {
+		_ = enc.Encode(t.Name)
+		_ = enc.Encode(t.Description)
+		_, _ = h.Write(t.Schema)
+	}
+	return hex.EncodeToString(h.Sum(nil)[:12])
 }

@@ -51,7 +51,11 @@ func (Demo) Complete(ctx context.Context, r Request) (Response, error) {
 	if u < 0 {
 		return say(demoHelp), nil
 	}
-	text := strings.TrimSpace(r.Messages[u].Text)
+	text := r.Messages[u].Text
+	if t, ok := strings.CutPrefix(text, TimePrefix); ok { // the agent's time line is not part of the sentence
+		_, text, _ = strings.Cut(t, "\n")
+	}
+	text = strings.TrimSpace(text)
 	var results []toolRes
 	var calls []ToolCall // every call after the user message, in order
 	names := map[string]string{}
@@ -349,3 +353,6 @@ func (d demoRun) outcome() Response {
 	}
 	return say("That change is no longer open.")
 }
+
+// Name returns "demo".
+func (Demo) Name() string { return "demo" }

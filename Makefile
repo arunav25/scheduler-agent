@@ -1,9 +1,13 @@
 # Needs only Docker. Run `make` to list the commands.
 .DEFAULT_GOAL := help
-PORT ?= 8080
+# dotenv NAME: the last NAME=value line of .env, or empty. The file is read, not
+# included: it holds the API key, and make would interpret $ and # in it.
+dotenv = $(shell sed -n 's/^$(1)=//p' .env 2>/dev/null | tail -n 1 | tr -d '\r')
+# A value in the shell wins, then one in .env, then the default.
+PORT ?= $(or $(call dotenv,PORT),8080)
 export PORT
-# The user's zone, read from the /etc/localtime link. Empty when unreadable: the server then uses UTC.
-SCHEDULER_TIMEZONE ?= $(shell readlink /etc/localtime 2>/dev/null | sed -n 's|.*zoneinfo/||p')
+# The default zone is the user's, read from the /etc/localtime link. Empty when unreadable: the server then uses UTC.
+SCHEDULER_TIMEZONE ?= $(or $(call dotenv,SCHEDULER_TIMEZONE),$(shell readlink /etc/localtime 2>/dev/null | sed -n 's|.*zoneinfo/||p'))
 export SCHEDULER_TIMEZONE
 
 CHECK := docker run --rm -v "$(CURDIR)":/src:ro -v scheduler-agent-go-cache:/cache scheduler-agent-check

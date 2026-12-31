@@ -31,6 +31,10 @@ type Message struct {
 	Text       string     `json:"text,omitempty"`
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
+	// Raw is opaque provider data: the reply's content blocks as the provider
+	// sent them, thinking included. Only the adapter that made it reads it.
+	// On an assistant message sent to the adapter, Raw replaces Text and ToolCalls.
+	Raw json.RawMessage `json:"raw,omitempty"`
 }
 
 // ToolDef describes a tool to the model. Schema is a JSON Schema object.
@@ -47,16 +51,29 @@ const (
 	StopEndTurn   StopReason = "end_turn"
 	StopToolUse   StopReason = "tool_use"
 	StopMaxTokens StopReason = "max_tokens"
+	StopRefusal   StopReason = "refusal"
+	StopUnknown   StopReason = "unknown" // a provider reason this code does not handle
 )
+
+// DefaultModel is the model used when ANTHROPIC_MODEL is not set.
+const DefaultModel = "claude-opus-5-6"
+
+// TimePrefix starts the line that tells the model the time of a run.
+const TimePrefix = "Current time: "
 
 // Usage counts the tokens of one call.
 type Usage struct {
 	InputTokens  int `json:"input_tokens"`
 	OutputTokens int `json:"output_tokens"`
+
+	CacheReadTokens     int `json:"cache_read_tokens,omitempty"`
+	CacheCreationTokens int `json:"cache_creation_tokens,omitempty"`
 }
 
-// Total is the sum of input and output tokens.
-func (u Usage) Total() int { return u.InputTokens + u.OutputTokens }
+// Total is the sum of all tokens, cached input included.
+func (u Usage) Total() int {
+	return u.InputTokens + u.OutputTokens + u.CacheReadTokens + u.CacheCreationTokens
+}
 
 // Request is one call to the model.
 type Request struct {
@@ -70,10 +87,13 @@ type Request struct {
 type Response struct {
 	Message Message
 	Stop    StopReason
+	StopRaw string // the provider's own stop reason, for logs only
 	Usage   Usage
 }
 
 // Model answers one request. It must honour ctx.
 type Model interface {
 	Complete(ctx context.Context, r Request) (Response, error)
+	// Name is "demo", "scripted" or the provider's model id.
+	Name() string
 }

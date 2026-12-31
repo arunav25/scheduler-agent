@@ -29,18 +29,19 @@ var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[
 
 // server holds what the handlers share.
 type server struct {
-	log      *slog.Logger
-	clk      clock.Clock
-	store    *store.Store
-	agent    *agent.Agent
-	mgr      *manager
-	hub      *hub
-	ping     func(context.Context) error
-	hasModel bool
-	zone     string   // IANA name the agent uses
-	token    [32]byte // SHA-256 of the API token
-	useAuth  bool
-	hosts    map[string]bool
+	log       *slog.Logger
+	clk       clock.Clock
+	store     *store.Store
+	agent     *agent.Agent
+	mgr       *manager
+	hub       *hub
+	ping      func(context.Context) error
+	hasModel  bool
+	modelName string   // "demo" or the provider's model id
+	zone      string   // IANA name the agent uses
+	token     [32]byte // SHA-256 of the API token
+	useAuth   bool
+	hosts     map[string]bool
 
 	streams   chan struct{} // slots for open event streams
 	done      chan struct{} // closed at shutdown: streams end
@@ -204,7 +205,7 @@ func (s *server) createThread(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]string{"id": id, "timezone": s.zone})
+	writeJSON(w, http.StatusCreated, map[string]string{"id": id, "timezone": s.zone, "model": s.modelName})
 }
 
 func (s *server) getThread(w http.ResponseWriter, r *http.Request) {
@@ -233,7 +234,7 @@ func (s *server) getThread(w http.ResponseWriter, r *http.Request) {
 			msgs = append(msgs, v)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": id, "timezone": s.zone, "messages": msgs, "state": state})
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "timezone": s.zone, "model": s.modelName, "messages": msgs, "state": state})
 }
 
 func (s *server) postMessage(w http.ResponseWriter, r *http.Request) {
@@ -256,7 +257,7 @@ func (s *server) postMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.hasModel {
-		writeError(w, http.StatusServiceUnavailable, "no_model", "No model is configured. Set SCHEDULER_FAKES=1 for the demo model.")
+		writeError(w, http.StatusServiceUnavailable, "no_model", "No model is configured. Set ANTHROPIC_API_KEY, or SCHEDULER_FAKES=1 for the demo model.")
 		return
 	}
 	release, ok := s.mgr.Reserve()
