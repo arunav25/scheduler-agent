@@ -1,0 +1,36 @@
+# Needs only Docker. Run `make` to list the commands.
+.DEFAULT_GOAL := help
+PORT ?= 8080
+export PORT
+
+CHECK := docker run --rm -v "$(CURDIR)":/src:ro -v scheduler-agent-go-cache:/cache scheduler-agent-check
+
+.PHONY: help up down logs ps health test check check-image
+
+help: ## List the commands
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  make %-8s %s\n", $$1, $$2}'
+
+up: ## Build and start the app in Docker
+	docker compose up --build -d --wait
+	@echo "Running at http://127.0.0.1:$(PORT)"
+
+down: ## Stop the app and keep its data
+	docker compose down
+
+logs: ## Follow the app's logs
+	docker compose logs -f server
+
+ps: ## Show the running containers
+	docker compose ps
+
+health: ## Check that the app answers
+	@curl -fsS http://127.0.0.1:$(PORT)/health && echo
+
+test: check-image ## Run the tests with the race detector and a throwaway Postgres
+	$(CHECK) bash scripts/ci/with-postgres.sh go test -race ./...
+
+check: check-image ## Check formatting, vet, build and tests
+	$(CHECK) bash -c 'files=$$(gofmt -l .); test -z "$$files" || { echo "needs gofmt: $$files"; exit 1; }; go vet ./... && go build ./... && bash scripts/ci/with-postgres.sh go test -race ./...'
+
+check-image:
+	@docker build -q -t scheduler-agent-check -f scripts/ci/check.Dockerfile scripts/ci >/dev/null

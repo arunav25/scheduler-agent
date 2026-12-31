@@ -4,5 +4,3 @@
 !.env.example
 credentials*.json
 token*.json
-google/*
-!google/.gitkeep
