@@ -1,0 +1,6 @@
+#!/bin/sh
+# whisper-server runs: ffmpeg -i IN ... OUT. Read at most 121 s, so a long file cannot
+# fill /tmp, and delete both files when it fails, because the server leaves them there.
+in=$2
+for out; do :; done
+/usr/bin/ffmpeg -t 121 "$@" || { rc=$?; rm -f "$in" "$out"; exit "$rc"; }

@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,6 +21,7 @@ import (
 type stub struct {
 	approvals  atomic.Int32
 	created    atomic.Bool
+	sent       atomic.Value // text of the last message
 	stage      atomic.Int32 // 0 idle, 1 draft waiting, 2 done, 3 approved but not confirmed
 	unconfirm  bool         // approving leads to stage 3
 	denyEvents int          // when set, the stream answers with this status
@@ -41,7 +44,16 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `{"id":"t1","model":"demo"}`)
 	case "GET /threads/t1":
 		io.WriteString(w, `{"id":"t1","messages":[{"id":7,"kind":"user","text":"earlier"}],"state":{"status":"idle"}}`)
+	case "POST /transcriptions":
+		if !strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+			w.WriteHeader(415)
+			return
+		}
+		io.WriteString(w, `{"text":"book Lunch tomorrow at 1pm","language":"english","duration":2.5}`)
 	case "POST /threads/t1/messages":
+		var m struct{ Text string }
+		json.NewDecoder(r.Body).Decode(&m)
+		s.sent.Store(m.Text)
 		s.stage.Store(1)
 		w.WriteHeader(202)
 		io.WriteString(w, `{"run_id":"r1"}`)
@@ -120,9 +132,12 @@ func TestCreateWithApproval(t *testing.T) {
 	if strings.Count(out, "Draft ready") != 1 {
 		t.Fatalf("a step was printed twice:\n%s", out)
 	}
+	checkEndOfInputLeavesDraftPending(t)
+	checkVoiceNote(t)
 }
 
-func TestEndOfInputLeavesDraftPending(t *testing.T) {
+// Typed requests end in a draft; end of input leaves it pending.
+func checkEndOfInputLeavesDraftPending(t *testing.T) {
 	out, s := runCLI(t, nil, "book Lunch tomorrow at 1pm\n")
 	if s.approvals.Load() != 0 || !strings.Contains(out, "agent -thread t1") {
 		t.Fatalf("approvals = %d\n%s", s.approvals.Load(), out)
@@ -197,5 +212,26 @@ func TestRefusedStreamStops(t *testing.T) {
 	out, err := runStub(ctx, s, nil, strings.NewReader("quit\n"))
 	if err == nil || !strings.Contains(err.Error(), "Unknown thread. (404)") || strings.Contains(out, "retrying") {
 		t.Fatalf("err = %v\n%s", err, out)
+	}
+}
+
+// A voice note that is sent reaches the same draft as the typed request.
+// A discarded one sends nothing.
+func checkVoiceNote(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "New Recording.m4a")
+	if err := os.WriteFile(path, []byte("\x00\x00\x00\x20ftypM4A "), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, input, sent string
+		approvals         int32
+	}{
+		{"send", "s\nyes\nquit\n", "book Lunch tomorrow at 1pm", 1},
+	} {
+		out, s := runCLI(t, []string{"voice", path}, c.input)
+		sent, _ := s.sent.Load().(string)
+		if sent != c.sent || s.approvals.Load() != c.approvals || !strings.Contains(out, "Heard (english, 2.5 s)") {
+			t.Errorf("%s: sent %q, approvals %d\n%s", c.name, sent, s.approvals.Load(), out)
+		}
 	}
 }

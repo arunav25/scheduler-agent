@@ -47,6 +47,14 @@ type cli struct {
 }
 
 func run(ctx context.Context, args []string, getenv func(string) string, in io.Reader, out io.Writer) error {
+	// "agent voice <file>" sends a voice note first, then chats as usual.
+	var voicePath string
+	if len(args) > 0 && args[0] == "voice" {
+		if len(args) < 2 {
+			return errors.New("usage: agent voice <audio file>")
+		}
+		voicePath, args = args[1], args[2:]
+	}
 	fs := flag.NewFlagSet("agent", flag.ContinueOnError)
 	fs.SetOutput(out)
 	thread := fs.String("thread", "", "continue the thread with this id")
@@ -71,7 +79,13 @@ func run(ctx context.Context, args []string, getenv func(string) string, in io.R
 		fmt.Fprintln(c.out, "  book Lunch tomorrow at 1pm for 30 minutes | list tomorrow | move Lunch to friday at 2pm | cancel Lunch")
 	}
 	fmt.Fprintf(c.out, "Thread: %s (continue it later with: agent -thread %s)\n", c.thread, c.thread)
-	err := c.loop(ctx)
+	var err error
+	if voicePath != "" {
+		err = c.sendVoice(ctx, voicePath)
+	}
+	if err == nil {
+		err = c.loop(ctx)
+	}
 	if ctx.Err() != nil { // Ctrl-C: stop quietly, the thread stays as it is
 		fmt.Fprintf(c.out, "\nStopped. Continue later with: agent -thread %s\n", c.thread)
 		return nil
@@ -141,14 +155,24 @@ func (c *cli) loop(ctx context.Context) error {
 		case "quit", "exit":
 			return nil
 		}
-		if err := c.api.do(ctx, "POST", "/threads/"+c.thread+"/messages", map[string]string{"text": text}, nil); err != nil {
-			fmt.Fprintln(c.out, "Not sent:", clean(err.Error()))
-			continue // a failed POST is never repeated by itself
+		if path, ok := strings.CutPrefix(text, "/voice "); ok {
+			err = c.sendVoice(ctx, strings.TrimSpace(path))
+		} else {
+			err = c.send(ctx, text)
 		}
-		if err := c.settle(ctx); err != nil {
+		if err != nil {
 			return err
 		}
 	}
+}
+
+// send posts a message, typed or from a voice note, and follows the run.
+func (c *cli) send(ctx context.Context, text string) error {
+	if err := c.api.do(ctx, "POST", "/threads/"+c.thread+"/messages", map[string]string{"text": text}, nil); err != nil {
+		fmt.Fprintln(c.out, "Not sent:", clean(err.Error()))
+		return nil // a failed POST is never repeated by itself
+	}
+	return c.settle(ctx)
 }
 
 // settle follows the stream until the thread is idle, asking about each draft.

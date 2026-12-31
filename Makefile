@@ -18,7 +18,7 @@ GOOGLE_PORT := 8085
 
 CHECK := docker run --rm -v "$(CURDIR)":/src:ro -v scheduler-agent-go-cache:/cache scheduler-agent-check
 
-.PHONY: google-login help up down logs ps health chat test check check-image generate evals evals-live
+.PHONY: google-login help up down logs ps health chat voice test check check-image generate evals evals-live
 
 SQLC_VERSION := v1.30.0
 GOVULNCHECK_VERSION := v1.11.0
@@ -36,13 +36,23 @@ google-login: ## Sign in to Google once (needs google/credentials.json), then re
 	$(MAKE) up
 
 down: ## Stop the app and keep its data
-	docker compose down
+	docker compose --profile voice down
 
 logs: ## Follow the app's logs
 	docker compose logs -f server
 
 chat: ## Talk to the running app in a terminal
 	docker compose exec server /agent
+
+# The path is made absolute first: Docker reads a relative -v source as a volume
+# name. A leading ~/ is expanded here, because the shell does not do it inside quotes.
+voice: ## Send a voice note: make voice FILE="path/to/note.m4a"
+	@f="$$FILE"; case "$$f" in "~/"*) f="$$HOME/$${f#"~/"}";; esac; \
+	test -n "$$f" || { echo 'Usage: make voice FILE="path/to/note.m4a"'; exit 2; }; \
+	test -f "$$f" || { echo "No such file: $$f"; exit 2; }; \
+	abs="$$(cd "$$(dirname "$$f")" && pwd)/$$(basename "$$f")"; \
+	case "$$abs" in *:*) echo "The path has a colon, which Docker cannot mount. Rename the file: $$abs"; exit 2;; esac; \
+	docker compose run --rm --no-deps -v "$$abs:/voice/note:ro" -e SCHEDULER_URL=http://server:8080 --entrypoint /agent server voice /voice/note
 
 ps: ## Show the running containers
 	docker compose ps

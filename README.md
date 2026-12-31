@@ -142,6 +142,57 @@ What to expect:
 - To disconnect, delete `google/token.json` and remove the app at
   https://myaccount.google.com/permissions.
 
+## Voice notes
+
+You can send a scheduling request as a voice note. A local Whisper server turns it into
+text. You check the text, then it goes in as a normal message. Transcribing alone starts no
+run, makes no draft and writes nothing to a calendar. Approving a draft stays a typed yes.
+
+Audio stays on your machine: the speech service has no internet access, and the app keeps
+the audio in memory only, never in a file or the database. Neither audio nor text is logged.
+The text goes to Claude when the real model is on.
+
+Turn it on by adding this line to `.env` (see `.env.example`), then run `make up`:
+
+```
+COMPOSE_PROFILES=voice
+```
+
+The first build downloads about 1 GB and takes several minutes. `make up` then waits until
+the speech service is ready. Without the line, `make up` builds and downloads none of this.
+
+Use it from the terminal. `make voice` works for a file on your computer, and a name with
+spaces is fine. The text is shown and you choose send, edit or discard:
+
+```
+make voice FILE="$HOME/Downloads/New Recording 3.m4a"
+```
+
+Inside a chat, `/voice <path>` does the same for a file the client can read. With curl
+you get the text and send it yourself as a message:
+
+```
+curl -s -H 'Authorization: Bearer local-dev-token' -F file=@note.m4a http://127.0.0.1:8080/transcriptions
+# {"text":"book lunch tomorrow at 1pm","language":"english","duration":4.2}
+```
+
+Formats: M4A (Apple Voice Memos), MP3, OGG/Opus (WhatsApp voice notes) and WAV. The
+limits are 10 MB and 2 minutes. A file that is too large, of another type, too long,
+unreadable or without speech gets a clear error (`audio_too_large`, `unsupported_audio`,
+`audio_too_long`, `unreadable_audio`, `no_speech`). One note is transcribed at a time; the
+next one gets 429 `busy`.
+
+The text is in the language you spoke, Hindi and mixed Hindi-English included. It is not
+translated, because translation lost times and days in tests. Claude reads Hindi, English
+and a mix. The demo model understands English only, so Hindi needs Claude. Accuracy varies:
+check names, days and times before you send.
+
+If voice is off or the speech service is not ready, `/transcriptions` answers 503
+`voice_unavailable`. Typed messages are not affected.
+
+Turn it off by removing the line from `.env` and running `make up` again, or run `make down`
+to stop everything.
+
 ## Settings
 
 Set them in the environment. With Docker, set them in `.env`: compose passes on the ones
@@ -199,7 +250,7 @@ prints the database URL. `make evals-live` also reads `ANTHROPIC_API_KEY` and
 
 ## HTTP API
 
-Every POST needs `Content-Type: application/json`, and every route except `/health` and
+Every POST needs `Content-Type: application/json` (`/transcriptions` needs `multipart/form-data`), and every route except `/health` and
 `/ready` needs the token.
 
 | Route | Does |
@@ -208,6 +259,7 @@ Every POST needs `Content-Type: application/json`, and every route except `/heal
 | `POST /threads/{id}/messages` | Send `{"text":"..."}`. It answers 202 and the run goes on in the background |
 | `GET /threads/{id}` | The thread and its state: `running`, `waiting_approval` (with the draft id, hash and summary), `not_confirmed` or `idle` |
 | `GET /threads/{id}/events` | Server-sent events: `step` events with ids, and `state` events. Resume with `Last-Event-ID` |
+| `POST /transcriptions` | Send one audio file as multipart field `file`. It answers `{"text","language","duration"}` and starts nothing. See [Voice notes](#voice-notes) |
 | `POST /drafts/{id}/approve` | `{"hash":"..."}` |
 | `POST /drafts/{id}/reject` | `{"reason":"..."}` (optional) |
 
@@ -220,8 +272,9 @@ sleep 1; curl -s -H "$A" $U/threads/$ID      # "state" holds the draft id and ha
 
 Errors: 400 `bad_request`, `message_too_long`; 401 `unauthorized`; 404 `not_found`; 409
 `thread_busy`, `change_unconfirmed`, `hash_mismatch`, `draft_decided`, `draft_superseded`;
-413 `body_too_large`; 415 `unsupported_media_type`; 421 `bad_host`; 503 `busy`, `no_model`,
-`not_ready`.
+413 `body_too_large`, `audio_too_large`; 415 `unsupported_media_type`, `unsupported_audio`; 421
+`bad_host`; 422 `audio_too_long`, `unreadable_audio`, `no_speech`; 429 `busy`; 503 `busy`,
+`no_model`, `not_ready`, `voice_unavailable`.
 
 ## Tests and evals
 
