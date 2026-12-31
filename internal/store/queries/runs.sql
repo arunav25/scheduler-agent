@@ -41,3 +41,15 @@ SELECT * FROM run_steps WHERE run_id = $1 ORDER BY seq;
 SELECT s.* FROM run_steps s JOIN runs r ON r.id = s.run_id
 WHERE r.thread_id = $1
 ORDER BY s.id;
+
+-- name: ListRunningRuns :many
+SELECT * FROM runs WHERE status = 'running' ORDER BY created_at, id;
+
+-- name: GetLastRun :one
+SELECT r.* FROM runs r JOIN run_steps s ON s.run_id = r.id
+WHERE r.thread_id = $1 ORDER BY s.id DESC LIMIT 1;
+
+-- name: ListThreadStepsAfter :many
+SELECT s.* FROM run_steps s JOIN runs r ON r.id = s.run_id
+WHERE r.thread_id = $1 AND s.id > $2
+ORDER BY s.id;

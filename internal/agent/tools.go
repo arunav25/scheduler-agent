@@ -354,6 +354,9 @@ func (a *Agent) findSlots(ctx context.Context, env toolEnv, in json.RawMessage) 
 	if err != nil {
 		return nil, calendarFail()
 	}
+	if s, e := rng.Start, rng.End; v.Start != "" && exactPoint(v.Start, v.End) {
+		return a.exactTime(env, fb, rng, loc, s, e)
+	}
 	unknown := map[string]bool{}
 	for _, u := range fb.Unknown {
 		unknown[u.Attendee] = true
@@ -386,6 +389,38 @@ func (a *Agent) findSlots(ctx context.Context, env toolEnv, in json.RawMessage) 
 		res.Unknown = []string{}
 	}
 	return map[string]any{"slots": out, "unknown_attendees": res.Unknown}, nil
+}
+
+// exactPoint reports whether start and end are the same instant.
+func exactPoint(start, end string) bool {
+	s, e1 := time.Parse(time.RFC3339, start)
+	e, e2 := time.Parse(time.RFC3339, end)
+	return e1 == nil && e2 == nil && s.Equal(e)
+}
+
+// exactTime answers for one exact start time. It checks the calendar only, not
+// work hours or the quarter-hour grid, so "8pm" and "3:07pm" get an answer.
+// The time must lie in an unambiguous range from resolve_time, as for
+// propose_change, so a time that is only one option of an ambiguous answer,
+// a DST gap or a repeat is never reported as free.
+func (a *Agent) exactTime(env toolEnv, fb calendar.FreeBusy, rng when.Range, loc *time.Location, start, end time.Time) (any, *toolError) {
+	if !env.fromThread(start) {
+		return nil, fail("unresolved_range", "That time is not an unambiguous result of resolve_time.",
+			"Call resolve_time, ask the user to choose if it is ambiguous, and pass the chosen start.")
+	}
+	free := !busyBesides(fb, "")
+	reasons := []string{"No conflicts in the calendar."}
+	if !free {
+		reasons = []string{"Someone is busy at that time."}
+	}
+	out := map[string]any{
+		"exact": map[string]any{"start": utc(start), "end": utc(end), "zone": rng.Zone, "free": free, "reasons": reasons},
+		"slots": []any{},
+	}
+	if free {
+		out["slots"] = []any{rangeOut(rng, loc)}
+	}
+	return out, nil
 }
 
 func (a *Agent) listEvents(ctx context.Context, env toolEnv, in json.RawMessage) (any, *toolError) {

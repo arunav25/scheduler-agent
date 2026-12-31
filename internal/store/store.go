@@ -13,10 +13,22 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Open creates a pool for url and checks that the database answers.
-// Errors never include the URL, the user or the password.
+// Open creates a pool of the default size for url and checks that the
+// database answers. Errors never include the URL, the user or the password.
 func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
-	pool, err := pgxpool.New(ctx, url)
+	return OpenSized(ctx, url, 0)
+}
+
+// OpenSized is Open with at most maxConns connections. Zero keeps the default.
+func OpenSized(ctx context.Context, url string, maxConns int32) (*pgxpool.Pool, error) {
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, errors.New("store: invalid database URL")
+	}
+	if maxConns > 0 {
+		cfg.MaxConns = maxConns
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, errors.New("store: invalid database URL")
 	}

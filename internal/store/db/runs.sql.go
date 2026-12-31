@@ -8,6 +8,8 @@ package db
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const createThread = `-- name: CreateThread :one
@@ -41,6 +43,25 @@ SELECT id, thread_id, status, error, created_at, updated_at FROM runs WHERE thre
 
 func (q *Queries) GetActiveRun(ctx context.Context, threadID string) (Run, error) {
 	row := q.db.QueryRow(ctx, getActiveRun, threadID)
+	var i Run
+	err := row.Scan(
+		&i.ID,
+		&i.ThreadID,
+		&i.Status,
+		&i.Error,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getLastRun = `-- name: GetLastRun :one
+SELECT r.id, r.thread_id, r.status, r.error, r.created_at, r.updated_at FROM runs r JOIN run_steps s ON s.run_id = r.id
+WHERE r.thread_id = $1 ORDER BY s.id DESC LIMIT 1
+`
+
+func (q *Queries) GetLastRun(ctx context.Context, threadID string) (Run, error) {
+	row := q.db.QueryRow(ctx, getLastRun, threadID)
 	var i Run
 	err := row.Scan(
 		&i.ID,
@@ -148,6 +169,37 @@ func (q *Queries) InsertStep(ctx context.Context, arg InsertStepParams) (RunStep
 	return i, err
 }
 
+const listRunningRuns = `-- name: ListRunningRuns :many
+SELECT id, thread_id, status, error, created_at, updated_at FROM runs WHERE status = 'running' ORDER BY created_at, id
+`
+
+func (q *Queries) ListRunningRuns(ctx context.Context) ([]Run, error) {
+	rows, err := q.db.Query(ctx, listRunningRuns)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Run
+	for rows.Next() {
+		var i Run
+		if err := rows.Scan(
+			&i.ID,
+			&i.ThreadID,
+			&i.Status,
+			&i.Error,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSteps = `-- name: ListSteps :many
 SELECT id, run_id, seq, kind, payload, created_at FROM run_steps WHERE run_id = $1 ORDER BY seq
 `
@@ -187,6 +239,44 @@ ORDER BY s.id
 
 func (q *Queries) ListThreadSteps(ctx context.Context, threadID string) ([]RunStep, error) {
 	rows, err := q.db.Query(ctx, listThreadSteps, threadID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RunStep
+	for rows.Next() {
+		var i RunStep
+		if err := rows.Scan(
+			&i.ID,
+			&i.RunID,
+			&i.Seq,
+			&i.Kind,
+			&i.Payload,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listThreadStepsAfter = `-- name: ListThreadStepsAfter :many
+SELECT s.id, s.run_id, s.seq, s.kind, s.payload, s.created_at FROM run_steps s JOIN runs r ON r.id = s.run_id
+WHERE r.thread_id = $1 AND s.id > $2
+ORDER BY s.id
+`
+
+type ListThreadStepsAfterParams struct {
+	ThreadID string
+	ID       pgtype.Int8
+}
+
+func (q *Queries) ListThreadStepsAfter(ctx context.Context, arg ListThreadStepsAfterParams) ([]RunStep, error) {
+	rows, err := q.db.Query(ctx, listThreadStepsAfter, arg.ThreadID, arg.ID)
 	if err != nil {
 		return nil, err
 	}

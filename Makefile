@@ -2,10 +2,13 @@
 .DEFAULT_GOAL := help
 PORT ?= 8080
 export PORT
+# The user's zone, read from the /etc/localtime link. Empty when unreadable: the server then uses UTC.
+SCHEDULER_TIMEZONE ?= $(shell readlink /etc/localtime 2>/dev/null | sed -n 's|.*zoneinfo/||p')
+export SCHEDULER_TIMEZONE
 
 CHECK := docker run --rm -v "$(CURDIR)":/src:ro -v scheduler-agent-go-cache:/cache scheduler-agent-check
 
-.PHONY: help up down logs ps health test check check-image generate
+.PHONY: help up down logs ps health chat test check check-image generate
 
 SQLC_VERSION := v1.30.0
 
@@ -21,6 +24,9 @@ down: ## Stop the app and keep its data
 
 logs: ## Follow the app's logs
 	docker compose logs -f server
+
+chat: ## Talk to the running app in a terminal
+	docker compose exec server /agent
 
 ps: ## Show the running containers
 	docker compose ps

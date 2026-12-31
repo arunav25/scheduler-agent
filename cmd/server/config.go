@@ -2,7 +2,9 @@ package main
 
 import (
 	"errors"
+	"net"
 	"strconv"
+	"strings"
 
 	"github.com/arunav25/scheduler-agent/internal/agent"
 
@@ -19,22 +21,49 @@ type Config struct {
 	Zone        string // IANA name, default UTC
 	WorkHours   string // HH:MM-HH:MM
 	WorkDays    string // for example mon-fri
+
+	APIToken     string // bearer token; empty means no authentication (loopback only)
+	AllowedHosts string // extra Host names, comma-separated
+	DBMaxConns   int
+	MaxRuns      int // runs driven at the same time
+	MaxStreams   int // open event streams
 }
 
 // loadConfig reads settings through getenv. Errors name the setting only
 // and never echo its value.
 func loadConfig(getenv func(string) string) (Config, error) {
 	cfg := Config{Host: "127.0.0.1", Port: 8080, Zone: agent.DefaultZone,
-		WorkHours: agent.DefaultWorkHours, WorkDays: agent.DefaultWorkDays}
+		WorkHours: agent.DefaultWorkHours, WorkDays: agent.DefaultWorkDays,
+		DBMaxConns: 20, MaxRuns: 8, MaxStreams: 16}
 	if h := getenv("HOST"); h != "" {
 		cfg.Host = h
 	}
 	if p := getenv("PORT"); p != "" {
-		n, err := strconv.Atoi(p)
-		if err != nil || n < 1 || n > 65535 {
-			return Config{}, errors.New("PORT must be 1-65535")
+		n, err := parsePort(p)
+		if err != nil {
+			return Config{}, err
 		}
 		cfg.Port = n
+	}
+	cfg.APIToken = strings.TrimSpace(getenv("API_TOKEN"))
+	cfg.AllowedHosts = getenv("ALLOWED_HOSTS")
+	if cfg.APIToken == "" && !loopbackHost(cfg.Host) {
+		return Config{}, errors.New("API_TOKEN is required when HOST is not a loopback address")
+	}
+	for _, v := range []struct {
+		name string
+		dst  *int
+	}{{"DB_MAX_CONNS", &cfg.DBMaxConns}, {"MAX_RUNS", &cfg.MaxRuns}, {"MAX_STREAMS", &cfg.MaxStreams}} {
+		if s := getenv(v.name); s != "" {
+			n, err := strconv.Atoi(s)
+			if err != nil || n < 1 || n > 1000 {
+				return Config{}, errors.New(v.name + " must be 1-1000")
+			}
+			*v.dst = n
+		}
+	}
+	if cfg.DBMaxConns < 2*cfg.MaxRuns+2 {
+		return Config{}, errors.New("DB_MAX_CONNS must be at least 2*MAX_RUNS+2")
 	}
 	cfg.DatabaseURL = getenv("DATABASE_URL")
 	if cfg.DatabaseURL == "" {
@@ -69,4 +98,21 @@ func loadConfig(getenv func(string) string) (Config, error) {
 		cfg.WorkDays = d
 	}
 	return cfg, nil
+}
+
+func parsePort(p string) (int, error) {
+	n, err := strconv.Atoi(p)
+	if err != nil || n < 1 || n > 65535 {
+		return 0, errors.New("PORT must be 1-65535")
+	}
+	return n, nil
+}
+
+// loopbackHost reports whether host is localhost or a loopback IP address.
+func loopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
 }
