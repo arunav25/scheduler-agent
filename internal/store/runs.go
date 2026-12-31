@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/arunav25/scheduler-agent/internal/clock"
@@ -82,6 +83,16 @@ type Store struct {
 	q      *db.Queries
 	clk    clock.Clock
 	newKey func() (string, error) // replaced in tests only
+
+	// OnChange, if set before first use, is called after every committed step
+	// or run-state write. It must not block.
+	OnChange func()
+}
+
+func (s *Store) changed() {
+	if s.OnChange != nil {
+		s.OnChange()
+	}
 }
 
 // New returns a Store on an open pool. The caller closes the pool.
@@ -110,6 +121,7 @@ func (s *Store) inTx(ctx context.Context, fn func(*db.Queries) error) (err error
 	if err = tx.Commit(ctx); err != nil {
 		return mapErr("commit", err)
 	}
+	s.changed()
 	return nil
 }
 
@@ -320,17 +332,27 @@ func (s *Store) AppendStep(ctx context.Context, runID string, kind StepKind, pay
 
 // CompleteRun ends an active run as completed.
 func (s *Store) CompleteRun(ctx context.Context, runID string) error {
-	return s.endRun(ctx, runID, RunCompleted, "")
+	return s.endRun(ctx, runID, RunCompleted, "", nil)
 }
 
 // FailRun ends an active run as failed and records the reason.
 func (s *Store) FailRun(ctx context.Context, runID, reason string) error {
-	return s.endRun(ctx, runID, RunFailed, reason)
+	return s.endRun(ctx, runID, RunFailed, reason, nil)
+}
+
+// FinishRun ends an active run like CompleteRun or FailRun and saves note, if
+// not nil, as an assistant_message step in the same transaction. The note is
+// the fixed text the user must be able to read after the call has returned.
+func (s *Store) FinishRun(ctx context.Context, runID string, to RunStatus, reason string, note json.RawMessage) error {
+	if to.Active() || (note != nil && !json.Valid(note)) {
+		return fmt.Errorf("store: finish run: %w", ErrInvalid)
+	}
+	return s.endRun(ctx, runID, to, reason, note)
 }
 
 // endRun closes a pending draft with the run. It refuses while a draft is
 // approved and not yet committed or failed.
-func (s *Store) endRun(ctx context.Context, runID string, to RunStatus, reason string) error {
+func (s *Store) endRun(ctx context.Context, runID string, to RunStatus, reason string, note json.RawMessage) error {
 	return s.inTx(ctx, func(q *db.Queries) error {
 		if _, err := lockActive(ctx, q, runID); err != nil {
 			return err
@@ -345,6 +367,15 @@ func (s *Store) endRun(ctx context.Context, runID string, to RunStatus, reason s
 		now := s.clk.Now()
 		if _, err := q.SupersedePending(ctx, db.SupersedePendingParams{RunID: runID, DecidedAt: &now}); err != nil {
 			return mapErr("end run", err)
+		}
+		if note != nil {
+			seq, err := q.NextStepSeq(ctx, runID)
+			if err != nil {
+				return mapErr("end run", err)
+			}
+			if _, err := q.InsertStep(ctx, db.InsertStepParams{RunID: runID, Seq: seq, Kind: string(StepAssistantMessage), Payload: note, CreatedAt: now}); err != nil {
+				return mapErr("end run", err)
+			}
 		}
 		return mapErr("end run", q.SetRunStatus(ctx, db.SetRunStatusParams{ID: runID, Status: string(to), Error: reason, UpdatedAt: now}))
 	})
@@ -408,4 +439,49 @@ func (s *Store) LockRun(ctx context.Context, runID string) (unlock func(), ok bo
 		}
 		conn.Release()
 	}, true, nil
+}
+
+// RunningRuns lists the runs in status running, oldest first. After a restart
+// these are the runs nobody drives.
+func (s *Store) RunningRuns(ctx context.Context) ([]Run, error) {
+	rows, err := s.q.ListRunningRuns(ctx)
+	if err != nil {
+		return nil, mapErr("running runs", err)
+	}
+	out := make([]Run, len(rows))
+	for i, r := range rows {
+		out[i] = toRun(r)
+	}
+	return out, nil
+}
+
+// LastRun returns the run of a thread that saved the newest step, or
+// ErrNotFound. Every run saves a first step when it is created.
+func (s *Store) LastRun(ctx context.Context, threadID string) (Run, error) {
+	r, err := s.q.GetLastRun(ctx, threadID)
+	if err != nil {
+		return Run{}, mapErr("last run", err)
+	}
+	return toRun(r), nil
+}
+
+// Thread returns ErrNotFound unless the thread exists.
+func (s *Store) Thread(ctx context.Context, id string) error {
+	ok, err := s.q.ThreadExists(ctx, id)
+	if err != nil {
+		return mapErr("thread", err)
+	}
+	if !ok {
+		return fmt.Errorf("store: thread %s: %w", id, ErrNotFound)
+	}
+	return nil
+}
+
+// StepsAfter returns the thread's steps with an id above afterID, in id order.
+func (s *Store) StepsAfter(ctx context.Context, threadID string, afterID int64) ([]Step, error) {
+	rows, err := s.q.ListThreadStepsAfter(ctx, db.ListThreadStepsAfterParams{ThreadID: threadID, ID: pgtype.Int8{Int64: afterID, Valid: true}})
+	if err != nil {
+		return nil, mapErr("steps after", err)
+	}
+	return toSteps(rows), nil
 }

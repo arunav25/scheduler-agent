@@ -417,3 +417,47 @@ func TestHistoryTrimKeepsCallsWithResults(t *testing.T) {
 		t.Errorf("got %+v: the old run is not dropped whole, or a call lost its result", msgs)
 	}
 }
+
+func TestFindSlotsExactTime(t *testing.T) {
+	busy := calendar.NewFake(calendar.WithEvents(calendar.Event{Title: "Standup", Zone: zoneNY,
+		Start: time.Date(2026, 6, 11, 19, 0, 0, 0, time.UTC), End: time.Date(2026, 6, 11, 20, 0, 0, 0, time.UTC)}))
+	tests := []struct {
+		name, expr, start string
+		cal               calendar.Calendar
+		free              string // "true", "false", or "" for an error
+		code              string
+	}{
+		{"after work hours", "tomorrow at 8pm", "2026-06-12T00:00:00Z", nil, "true", ""},
+		{"off the grid", "tomorrow at 3:07pm", "2026-06-11T19:07:00Z", nil, "true", ""},
+		{"busy", "tomorrow at 3:07pm", "2026-06-11T19:07:00Z", busy, "false", ""},
+		{"ambiguous option", "tomorrow at 3", "2026-06-11T19:00:00Z", nil, "", "unresolved_range"},
+	}
+	for _, c := range tests {
+		t.Run(c.name, func(t *testing.T) {
+			in := `{"start":"` + c.start + `","end":"` + c.start + `","zone":"` + zoneNY + `","duration_minutes":30}`
+			e := newEnv(t, Limits{}, c.cal,
+				call(1, tc("r1", "resolve_time", `{"expression":"`+c.expr+`"}`)),
+				call(1, tc("c1", "find_slots", in)), say("ok"))
+			if out, err := e.a.Run(context.Background(), e.thread, "go"); err != nil || out.Answer != "ok" {
+				t.Fatalf("run: %+v, %v", out, err)
+			}
+			steps, _ := e.st.ThreadSteps(context.Background(), e.thread)
+			results := toolContent(t, steps)
+			var res struct {
+				Exact *struct{ Free bool }
+				Error *toolError
+			}
+			if err := json.Unmarshal([]byte(results[len(results)-1]), &res); err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case c.code != "":
+				if res.Error == nil || res.Error.Code != c.code {
+					t.Fatalf("got %+v, want error %s", res, c.code)
+				}
+			case res.Exact == nil || fmt.Sprint(res.Exact.Free) != c.free:
+				t.Fatalf("got %s, want free=%s", results[len(results)-1], c.free)
+			}
+		})
+	}
+}

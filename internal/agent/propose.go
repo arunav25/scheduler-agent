@@ -46,7 +46,9 @@ type draftSpec struct {
 // Proposal is a saved draft that waits for the user. Summary is built by code
 // from the stored draft. Approve with Hash to commit exactly this draft.
 type Proposal struct {
-	DraftID, Hash, Summary string
+	DraftID string `json:"id"`
+	Hash    string `json:"hash"`
+	Summary string `json:"summary"`
 }
 
 func (a *Agent) proposal(d store.Draft) *Proposal {

@@ -62,66 +62,21 @@ func resultStep(callID string, content any) json.RawMessage {
 // the write, the outcome is StatusPending and the draft is finished by Resume
 // or Recover. Otherwise the run continues and its outcome is returned.
 func (a *Agent) Approve(ctx context.Context, draftID, hash string) (Outcome, error) {
-	d, err := a.Store.Draft(ctx, draftID)
+	st, err := a.Decide(ctx, draftID, Decision{Approve: true, Hash: hash})
 	if err != nil {
-		return Outcome{}, fmt.Errorf("agent: approve: %w", err)
+		return Outcome{}, err
 	}
-	// Take the run lock first: a busy run means nothing was changed.
-	unlock, ok, err := a.Store.LockRun(ctx, d.RunID)
-	if err != nil {
-		return Outcome{}, fmt.Errorf("agent: lock run: %w", err)
-	}
-	if !ok {
-		if cur, err := a.Store.Draft(ctx, draftID); err == nil && cur.Status != store.ApprovalPending {
-			return Outcome{}, fmt.Errorf("%w: draft is %s", ErrAlreadyHandled, cur.Status)
-		}
-		return Outcome{}, ErrRunBusy
-	}
-	defer unlock()
-	if err := a.Store.Approve(ctx, draftID, hash); err != nil {
-		if errors.Is(err, store.ErrConflict) {
-			err = fmt.Errorf("%w: %w", ErrAlreadyHandled, err)
-		}
-		return Outcome{}, fmt.Errorf("agent: approve: %w", err)
-	}
-	a.Log.Info("draft approved", "run", d.RunID, "draft", draftID)
-	run, err := a.Store.Run(ctx, d.RunID)
-	if err != nil {
-		return Outcome{}, fmt.Errorf("agent: load run: %w", err)
-	}
-	return a.driveLocked(ctx, run, "")
+	return st.Drive(ctx)
 }
 
 // Reject rejects a pending draft. The reason goes back to the model, and the
 // run continues.
 func (a *Agent) Reject(ctx context.Context, draftID, reason string) (Outcome, error) {
-	d, err := a.Store.Draft(ctx, draftID)
+	st, err := a.Decide(ctx, draftID, Decision{Reason: reason})
 	if err != nil {
-		return Outcome{}, fmt.Errorf("agent: reject: %w", err)
+		return Outcome{}, err
 	}
-	unlock, ok, err := a.Store.LockRun(ctx, d.RunID)
-	if err != nil {
-		return Outcome{}, fmt.Errorf("agent: lock run: %w", err)
-	}
-	if !ok {
-		return Outcome{}, ErrRunBusy
-	}
-	defer unlock()
-	reason = clean(reason, maxReason)
-	err = a.Store.Settle(ctx, draftID, store.ApprovalRejected, "", reason,
-		resultStep(d.CallID, map[string]string{"status": "rejected", "reason": reason}))
-	if errors.Is(err, store.ErrConflict) {
-		return Outcome{}, fmt.Errorf("%w: %w", ErrAlreadyHandled, err)
-	}
-	if err != nil {
-		return Outcome{}, fmt.Errorf("agent: reject: %w", err)
-	}
-	a.Log.Info("draft rejected", "run", d.RunID, "draft", draftID)
-	run, err := a.Store.Run(ctx, d.RunID)
-	if err != nil {
-		return Outcome{}, fmt.Errorf("agent: load run: %w", err)
-	}
-	return a.driveLocked(ctx, run, "")
+	return st.Drive(ctx)
 }
 
 // Recover finishes every approved draft whose write was interrupted, for
@@ -187,10 +142,12 @@ func (a *Agent) commit(ctx context.Context, d store.Draft) (*commitResult, error
 		}
 		a.Log.Info("commit not confirmed", "run", d.RunID, "draft", d.ID, "try", try+1)
 	}
+	a.unconfirmed.Store(d.RunID, true)
 	return nil, nil
 }
 
 func (a *Agent) settle(ctx context.Context, d store.Draft, r commitResult) (*commitResult, error) {
+	a.unconfirmed.Delete(d.RunID)
 	err := a.Store.Settle(ctx, d.ID, r.status, r.code, "", resultStep(d.CallID, r.content()))
 	if err != nil && !errors.Is(err, store.ErrConflict) { // a conflict means it is settled
 		return nil, fmt.Errorf("agent: settle draft: %w", err)

@@ -20,10 +20,15 @@ services:
       HOST: 0.0.0.0
       PORT: "8080"
       SCHEDULER_FAKES: "1"
+      # Public default, for local use only: the port is published on 127.0.0.1.
+      # The server checks the Host header too. Set API_TOKEN to use your own.
+      API_TOKEN: "${API_TOKEN:-local-dev-token}"
       SCHEDULER_TIMEZONE: "${SCHEDULER_TIMEZONE:-}"
       SCHEDULER_WORK_HOURS: "${SCHEDULER_WORK_HOURS:-}"
       SCHEDULER_WORK_DAYS: "${SCHEDULER_WORK_DAYS:-}"
       DATABASE_URL: postgres://scheduler:scheduler@db:5432/scheduler?sslmode=disable
+    # Docker stops a container after 10 s. The server's shutdown grace is 10 s.
+    stop_grace_period: 15s
     depends_on:
       db:
         condition: service_healthy

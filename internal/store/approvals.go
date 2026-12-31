@@ -207,6 +207,7 @@ func (s *Store) Approve(ctx context.Context, id, hash string) error {
 		return mapErr("approve draft", err)
 	}
 	if n == 1 {
+		s.changed()
 		return nil
 	}
 	cur, err := s.q.GetApproval(ctx, id)

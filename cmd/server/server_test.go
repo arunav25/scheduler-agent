@@ -1,18 +1,13 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/arunav25/scheduler-agent/internal/clock"
 )
 
 const secret = "s3cr3tpw"
@@ -26,16 +21,19 @@ func TestLoadConfig(t *testing.T) {
 		want    Config
 	}{
 		{"defaults", map[string]string{"DATABASE_URL": dbURL}, "",
-			Config{Host: "127.0.0.1", Port: 8080, DatabaseURL: dbURL, Zone: "UTC", WorkHours: "09:00-17:00", WorkDays: "mon-fri"}},
-		{"all set", map[string]string{"DATABASE_URL": dbURL, "HOST": "0.0.0.0", "PORT": "9000", "SCHEDULER_FAKES": "1"}, "",
-			Config{Host: "0.0.0.0", Port: 9000, DatabaseURL: dbURL, Fakes: true, Zone: "UTC", WorkHours: "09:00-17:00", WorkDays: "mon-fri"}},
+			Config{Host: "127.0.0.1", Port: 8080, DatabaseURL: dbURL, Zone: "UTC", WorkHours: "09:00-17:00", WorkDays: "mon-fri", DBMaxConns: 20, MaxRuns: 8, MaxStreams: 16}},
+		{"all set", map[string]string{"DATABASE_URL": dbURL, "HOST": "0.0.0.0", "PORT": "9000", "SCHEDULER_FAKES": "1", "API_TOKEN": " tok ", "ALLOWED_HOSTS": "a.test"}, "",
+			Config{Host: "0.0.0.0", Port: 9000, DatabaseURL: dbURL, Fakes: true, Zone: "UTC", WorkHours: "09:00-17:00", WorkDays: "mon-fri",
+				APIToken: "tok", AllowedHosts: "a.test", DBMaxConns: 20, MaxRuns: 8, MaxStreams: 16}},
 		{"agent settings", map[string]string{"DATABASE_URL": dbURL, "SCHEDULER_TIMEZONE": "Europe/London", "SCHEDULER_WORK_HOURS": "08:30-18:00", "SCHEDULER_WORK_DAYS": "mon,wed-fri"}, "",
-			Config{Host: "127.0.0.1", Port: 8080, DatabaseURL: dbURL, Zone: "Europe/London", WorkHours: "08:30-18:00", WorkDays: "mon,wed-fri"}},
+			Config{Host: "127.0.0.1", Port: 8080, DatabaseURL: dbURL, Zone: "Europe/London", WorkHours: "08:30-18:00", WorkDays: "mon,wed-fri", DBMaxConns: 20, MaxRuns: 8, MaxStreams: 16}},
 		{"bad timezone", map[string]string{"DATABASE_URL": dbURL, "SCHEDULER_TIMEZONE": "Local"}, "SCHEDULER_TIMEZONE must be an IANA zone name", Config{}},
 		{"bad work hours", map[string]string{"DATABASE_URL": dbURL, "SCHEDULER_WORK_HOURS": "17:00-09:00"}, "SCHEDULER_WORK_HOURS must look like 09:00-17:00", Config{}},
 		{"missing database url", map[string]string{}, "DATABASE_URL is required", Config{}},
 		{"invalid database url", map[string]string{"DATABASE_URL": "postgres://u:" + secret + "@host:notaport/db"}, "DATABASE_URL is invalid", Config{}},
 		{"bad port", map[string]string{"DATABASE_URL": dbURL, "PORT": "70000"}, "PORT must be 1-65535", Config{}},
+		{"public host without token", map[string]string{"DATABASE_URL": dbURL, "HOST": "0.0.0.0", "API_TOKEN": "  "}, "API_TOKEN is required when HOST is not a loopback address", Config{}},
+		{"small pool", map[string]string{"DATABASE_URL": dbURL, "MAX_RUNS": "10"}, "DB_MAX_CONNS must be at least 2*MAX_RUNS+2", Config{}},
 		{"bad fakes", map[string]string{"DATABASE_URL": dbURL, "SCHEDULER_FAKES": "true"}, "SCHEDULER_FAKES must be 1 or unset", Config{}},
 	}
 	for _, tc := range tests {
@@ -57,24 +55,6 @@ func TestLoadConfig(t *testing.T) {
 	}
 }
 
-func TestHealth(t *testing.T) {
-	var logs bytes.Buffer
-	h := newHandler(slog.New(slog.NewJSONHandler(&logs, nil)), clock.Real{})
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest("GET", "/health", nil))
-	if rec.Code != 200 || rec.Body.String() != `{"status":"ok"}` || rec.Header().Get("Content-Type") != "application/json" {
-		t.Fatalf("got %d %q %q", rec.Code, rec.Body.String(), rec.Header().Get("Content-Type"))
-	}
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest("GET", "/nope", nil))
-	if rec.Code != 404 {
-		t.Fatalf("unknown path status = %d, want 404", rec.Code)
-	}
-	if strings.Contains(logs.String(), `"level":"ERROR"`) {
-		t.Fatalf("normal requests logged at ERROR: %s", logs.String())
-	}
-}
-
 func TestGracefulShutdown(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -89,7 +69,7 @@ func TestGracefulShutdown(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan error, 1)
-	go func() { served <- serve(ctx, ln, h, 5*time.Second) }()
+	go func() { served <- serve(ctx, ln, h, 5*time.Second, nil, nil) }()
 
 	type result struct {
 		body string

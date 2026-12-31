@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
@@ -28,6 +29,7 @@ import (
 const (
 	startupTimeout = 30 * time.Second
 	shutdownGrace  = 10 * time.Second
+	sweepEvery     = time.Minute
 )
 
 func main() {
@@ -37,9 +39,9 @@ func main() {
 	if *healthcheckFlag {
 		port := 8080
 		if p := os.Getenv("PORT"); p != "" {
-			n, err := strconv.Atoi(p)
+			n, err := parsePort(p)
 			if err != nil {
-				fmt.Fprintln(os.Stderr, "PORT must be 1-65535")
+				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}
 			port = n
@@ -71,47 +73,53 @@ func main() {
 // run opens the database, migrates it and serves until ctx ends.
 func run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	startCtx, cancel := context.WithTimeout(ctx, startupTimeout)
-	pool, err := openAndMigrate(startCtx, cfg.DatabaseURL)
+	pool, err := openAndMigrate(startCtx, cfg.DatabaseURL, int32(cfg.DBMaxConns))
 	cancel()
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
 
-	if err := recoverChanges(ctx, cfg, pool, clock.Real{}, log); err != nil {
-		return err
-	}
-
 	ln, err := net.Listen("tcp", net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port)))
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	pc := pool.Config().ConnConfig
-	log.Info("server starting", "host", cfg.Host, "port", cfg.Port, "fakes", cfg.Fakes,
-		"db_host", pc.Host, "db_name", pc.Database)
-	return serve(ctx, ln, newHandler(log, clock.Real{}), shutdownGrace)
-}
-
-// recoverChanges finishes approved changes whose write was interrupted. The
-// calendar is local Postgres, with or without fakes; fakes select the scripted
-// model. There is no real model yet, and recovery never calls one.
-func recoverChanges(ctx context.Context, cfg Config, pool *pgxpool.Pool, clk clock.Clock, log *slog.Logger) error {
 	var model llm.Model
 	if cfg.Fakes {
-		model = llm.NewScripted()
+		model = llm.NewDemo()
 	}
-	a := agent.New(agent.Agent{Model: model, Calendar: calendar.NewLocal(pool), Clock: clk,
-		Store: store.New(pool, clk), Log: log, Zone: cfg.Zone, WorkHours: cfg.WorkHours, WorkDays: cfg.WorkDays})
-	rctx, cancel := context.WithTimeout(ctx, startupTimeout)
-	defer cancel()
-	if err := a.Recover(rctx); err != nil {
-		return fmt.Errorf("recover approved changes: %w", err)
-	}
-	return nil
+	srv := newServer(ctx, cfg, clock.Real{}, model, pool, log)
+	pc := pool.Config().ConnConfig
+	log.Info("server starting", "host", cfg.Host, "port", cfg.Port, "fakes", cfg.Fakes,
+		"auth", srv.useAuth, "db_host", pc.Host, "db_name", pc.Database)
+
+	// Listening comes first: a slow calendar must not delay /health. The sweep
+	// finishes approved drafts and resumes unfinished runs, then repeats.
+	go srv.mgr.Loop(ctx, sweepEvery)
+	return serve(ctx, ln, srv.handler(), shutdownGrace, func() { close(srv.done) }, srv.mgr.Shutdown)
 }
 
-func openAndMigrate(ctx context.Context, url string) (*pgxpool.Pool, error) {
-	pool, err := store.Open(ctx, url)
+// newServer wires the store, the agent and the run manager. The calendar is
+// local, stored in Postgres, with or without fakes. A nil model means there is
+// none yet: posting a message answers 503.
+func newServer(ctx context.Context, cfg Config, clk clock.Clock, model llm.Model, pool *pgxpool.Pool, log *slog.Logger) *server {
+	h := newHub()
+	st := store.New(pool, clk)
+	st.OnChange = h.notify
+	a := agent.New(agent.Agent{Model: model, Calendar: calendar.NewLocal(pool), Clock: clk,
+		Store: st, Log: log, Zone: cfg.Zone, WorkHours: cfg.WorkHours, WorkDays: cfg.WorkDays})
+	s := &server{log: log, clk: clk, store: st, agent: a, hub: h, ping: pool.Ping, hasModel: model != nil, zone: cfg.Zone,
+		hosts: hostSet(cfg.AllowedHosts), streams: make(chan struct{}, cfg.MaxStreams), done: make(chan struct{}),
+		poll: 2 * time.Second, keepalive: 15 * time.Second}
+	if cfg.APIToken != "" {
+		s.useAuth, s.token = true, sha256.Sum256([]byte(cfg.APIToken))
+	}
+	s.mgr = newManager(ctx, a, st, log, model != nil, cfg.MaxRuns)
+	return s
+}
+
+func openAndMigrate(ctx context.Context, url string, maxConns int32) (*pgxpool.Pool, error) {
+	pool, err := store.OpenSized(ctx, url, maxConns)
 	if err != nil {
 		return nil, err
 	}
@@ -122,9 +130,10 @@ func openAndMigrate(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	return pool, nil
 }
 
-// serve runs h on ln until ctx ends, then lets requests in progress finish
-// for up to grace. A clean shutdown returns nil.
-func serve(ctx context.Context, ln net.Listener, h http.Handler, grace time.Duration) error {
+// serve runs h on ln until ctx ends. Then it calls stopStreams, lets requests
+// in progress finish, and calls drain, all within grace together. A clean
+// shutdown returns nil.
+func serve(ctx context.Context, ln net.Listener, h http.Handler, grace time.Duration, stopStreams func(), drain func(context.Context)) error {
 	srv := &http.Server{
 		Handler:           h,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -142,43 +151,20 @@ func serve(ctx context.Context, ln net.Listener, h http.Handler, grace time.Dura
 	}
 	shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), grace)
 	defer cancel()
-	if err := srv.Shutdown(shutCtx); err != nil {
+	if stopStreams != nil {
+		stopStreams()
+	}
+	err := srv.Shutdown(shutCtx)
+	if drain != nil {
+		drain(shutCtx)
+	}
+	if err != nil {
 		return fmt.Errorf("shutdown: %w", err)
 	}
 	if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil
-}
-
-func newHandler(log *slog.Logger, clk clock.Clock) http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"status":"ok"}`))
-	})
-	return logRequests(log, clk, mux)
-}
-
-type statusRecorder struct {
-	http.ResponseWriter
-	status int
-}
-
-func (r *statusRecorder) WriteHeader(code int) {
-	r.status = code
-	r.ResponseWriter.WriteHeader(code)
-}
-
-// logRequests logs one INFO line per request: no headers, no bodies.
-func logRequests(log *slog.Logger, clk clock.Clock, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := clk.Now()
-		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-		next.ServeHTTP(rec, r)
-		log.Info("request", "method", r.Method, "path", r.URL.Path, "status", rec.status,
-			"duration_ms", clk.Now().Sub(start).Milliseconds())
-	})
 }
 
 // healthcheck probes the local server. The image has no curl.

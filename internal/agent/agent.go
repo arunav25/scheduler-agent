@@ -73,13 +73,14 @@ type Agent struct {
 	WorkHours string // HH:MM-HH:MM
 	WorkDays  string // for example mon-fri
 
-	zone      string
-	loc       *time.Location
-	workStart int
-	workEnd   int
-	workDays  []time.Weekday
-	tools     map[string]tool
-	commitMu  *sync.Mutex // one commit at a time, from the recheck to the write
+	zone        string
+	loc         *time.Location
+	workStart   int
+	workEnd     int
+	workDays    []time.Weekday
+	tools       map[string]tool
+	commitMu    *sync.Mutex // one commit at a time, from the recheck to the write
+	unconfirmed *sync.Map   // run ids whose approved draft failed every try; see ThreadState
 }
 
 // New fills defaults and registers the tools.
@@ -109,6 +110,7 @@ func New(a Agent) *Agent {
 		a.Sleep = sleep
 	}
 	a.commitMu = &sync.Mutex{}
+	a.unconfirmed = &sync.Map{}
 
 	var err error
 	if a.loc, err = LoadZone(a.Zone); err != nil {
@@ -154,27 +156,19 @@ type (
 // A draft that waits for approval is superseded by the new message. A draft
 // that is approved and not yet written is finished first.
 func (a *Agent) Run(ctx context.Context, threadID, text string) (Outcome, error) {
-	b, err := json.Marshal(userPayload{Text: text})
-	if err != nil {
-		return Outcome{}, fmt.Errorf("agent: encode step: %w", err)
-	}
-	superseded := func(d store.Draft) json.RawMessage {
-		return resultStep(d.CallID, map[string]string{"status": "superseded"})
-	}
-	run, _, err := a.Store.CreateRunWithMessage(ctx, threadID, store.StepUserMessage, b, superseded)
-	if errors.Is(err, store.ErrUnsettled) {
+	st, err := a.StartRun(ctx, threadID, text)
+	if errors.Is(err, ErrUnconfirmed) {
 		if err := a.finishApproved(ctx, threadID); err != nil {
 			return Outcome{}, err
 		}
-		run, _, err = a.Store.CreateRunWithMessage(ctx, threadID, store.StepUserMessage, b, superseded)
-		if errors.Is(err, store.ErrUnsettled) {
+		if st, err = a.StartRun(ctx, threadID, text); errors.Is(err, ErrUnconfirmed) {
 			return Outcome{Status: StatusPending, Answer: notConfirmed + " Please send your message again later."}, nil
 		}
 	}
 	if err != nil {
-		return Outcome{}, fmt.Errorf("agent: create run: %w", err)
+		return Outcome{}, err
 	}
-	return a.drive(ctx, run)
+	return st.Drive(ctx)
 }
 
 // finishApproved writes the thread's approved draft and ends its run, so a new
@@ -218,6 +212,7 @@ type loop struct {
 	a      *Agent
 	run    store.Run
 	thread []store.Step
+	note   string // fixed text about a change settled just before this drive
 }
 
 func (a *Agent) drive(ctx context.Context, run store.Run) (Outcome, error) {
@@ -243,23 +238,26 @@ const replyFailed = "That change is finished. Only my reply failed, so do not as
 // about a change that was just settled. If the run then ends with no answer
 // from the model, the user still gets the note.
 func (a *Agent) driveLocked(ctx context.Context, run store.Run, note string) (Outcome, error) {
-	out, err := a.driveRun(ctx, run)
-	if note == "" {
-		return out, err
-	}
-	switch {
-	case err != nil && ctx.Err() == nil:
+	out, err := a.driveRun(ctx, run, note)
+	if note != "" && err != nil && ctx.Err() == nil {
 		a.Log.Warn("run failed after a settled change", "run", run.ID)
 		return Outcome{RunID: run.ID, Status: StatusError, Answer: note + " " + replyFailed}, nil
-	case err == nil && (out.Status == StatusError || out.Status == StatusTimeout):
-		out.Answer = note + " " + replyFailed
-	case err == nil && out.Status != StatusDone && out.Status != StatusWaiting:
-		out.Answer = note + " " + out.Answer
 	}
 	return out, err
 }
 
-func (a *Agent) driveRun(ctx context.Context, run store.Run) (Outcome, error) {
+// withNote puts the note about a settled change in front of a fixed stop text.
+func withNote(st Status, note, msg string) string {
+	switch {
+	case note == "":
+		return msg
+	case st == StatusError || st == StatusTimeout:
+		return note + " " + replyFailed
+	}
+	return note + " " + msg
+}
+
+func (a *Agent) driveRun(ctx context.Context, run store.Run, note string) (Outcome, error) {
 	if run.Status == store.RunWaitingApproval {
 		d, err := a.Store.OpenDraft(ctx, run.ID)
 		if err != nil {
@@ -287,7 +285,7 @@ func (a *Agent) driveRun(ctx context.Context, run store.Run) (Outcome, error) {
 	if err != nil {
 		return Outcome{}, fmt.Errorf("agent: load steps: %w", err)
 	}
-	l := &loop{a: a, run: run, thread: steps}
+	l := &loop{a: a, run: run, thread: steps, note: note}
 	return l.run1(ctx)
 }
 
@@ -360,7 +358,12 @@ func (l *loop) run1(ctx context.Context) (Outcome, error) {
 // stop ends the run as failed with a message for the user. The run never
 // stays active, so it cannot block its thread.
 func (l *loop) stop(ctx context.Context, st Status, msg string) (Outcome, error) {
-	if err := l.a.Store.FailRun(ctx, l.run.ID, msg); err != nil {
+	msg = withNote(st, l.note, msg)
+	note, _ := json.Marshal(struct {
+		Text  string `json:"text"`
+		Fixed bool   `json:"fixed"`
+	}{msg, true})
+	if err := l.a.Store.FinishRun(ctx, l.run.ID, store.RunFailed, msg, note); err != nil {
 		return Outcome{}, fmt.Errorf("agent: fail run: %w", err)
 	}
 	l.a.Log.Info("run stopped", "run", l.run.ID, "status", string(st))
@@ -409,8 +412,8 @@ func (l *loop) callModel(ctx context.Context) (out Outcome, done bool, err error
 // draft is settled. paused is true when a draft was saved.
 func (l *loop) runTools(ctx context.Context, pending []indexedCall) (paused bool, err error) {
 	a := l.a
-	resolved, _, _ := threadFacts(l.thread, l.run.ID)
-	env := toolEnv{resolved: resolved}
+	resolved, proposable, _ := threadFacts(l.thread, l.run.ID)
+	env := toolEnv{resolved: resolved, proposable: proposable}
 	var proposals []indexedCall
 	for _, p := range pending {
 		began := a.Clock.Now()
@@ -430,7 +433,7 @@ func (l *loop) runTools(ctx context.Context, pending []indexedCall) (paused bool
 			return false, err
 		}
 		if p.call.Name == "resolve_time" {
-			env.resolved, _, _ = threadFacts(l.thread, l.run.ID)
+			env.resolved, env.proposable, _ = threadFacts(l.thread, l.run.ID)
 		}
 	}
 	if len(proposals) == 0 {
